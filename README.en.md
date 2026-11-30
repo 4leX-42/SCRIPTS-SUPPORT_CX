@@ -399,9 +399,9 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 </details>
 
-<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>AqNet will not open or is stuck updating</b></summary>
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>AqNet: reset of the %LOCALAPPDATA% copy and supervised update</b></summary>
 
-Repairs AqNet: wipes the user's local copy, relaunches it, accepts the update and watches until it is up.<br>[`07-repair-aqnet`](06-applications/07-repair-aqnet.ps1)
+Stops AqNet.exe, wipes %LOCALAPPDATA%\Aquilum System, relaunches from Program Files (x86), applies the official package with Aquilum.Upd.exe and watches until login.<br>[`07-repair-aqnet`](06-applications/07-repair-aqnet.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\07-repair-aqnet.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/06-applications/07-repair-aqnet.ps1 -OutFile $f; & $f
