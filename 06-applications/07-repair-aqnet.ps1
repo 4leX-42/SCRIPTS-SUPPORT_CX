@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-    [ES] Repara AqNet: borra la copia local del usuario, la relanza, acepta la actualizacion y vigila hasta que arranca.
-    [EN] Repairs AqNet: wipes the user's local copy, relaunches it, accepts the update and watches until it is up.
+    [ES] Cierra AqNet.exe, borra %LOCALAPPDATA%\Aquilum System, relanza desde Program Files (x86), aplica el paquete oficial con Aquilum.Upd.exe y vigila hasta el login.
+    [EN] Stops AqNet.exe, wipes %LOCALAPPDATA%\Aquilum System, relaunches from Program Files (x86), applies the official package with Aquilum.Upd.exe and watches until login.
 
 .DESCRIPTION
     [ES]
