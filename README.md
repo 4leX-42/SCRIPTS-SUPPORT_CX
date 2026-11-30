@@ -1,4 +1,4 @@
-# SCRIPTS-SUPPORT_CX
+﻿# SCRIPTS-SUPPORT_CX
 
 🇬🇧 [English](README.en.md)
 
@@ -394,6 +394,17 @@ Repara el cliente Mitel Connect / MiCollab: caché, registro, Outlook, credencia
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\06-repair-mitel-client.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/06-applications/06-repair-mitel-client.ps1 -OutFile $f; & $f
 ```
 <sub>Parámetros: `-DryRun` `-Force` `-AllUsers` `-KeepOutlookAddin` `-DisableOutlookAddin` `-KeepCredentials` `-ServerHost` `-FixDns` `-DnsServers` `-DnsSuffix` `-FixHosts` `-FixFirewall` `-Reinstall` `-LogPath`</sub>
+
+</details>
+
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> + <img src=".github/icons/badge-usuario.svg" height="20" align="top" alt="usuario"> <b>AqNet no abre o se queda actualizando</b></summary>
+
+Repara AqNet: borra la copia local del usuario, la relanza, acepta la actualizacion y vigila hasta que arranca.<br>[`07-repair-aqnet`](06-applications/07-repair-aqnet.ps1)
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\07-repair-aqnet.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/06-applications/07-repair-aqnet.ps1 -OutFile $f; & $f
+```
+<sub>Parámetros: `-DryRun` `-UserName` `-KeepFolder` `-RestoreConfig` `-NoLaunch` `-StallMinutes` `-MaxAttempts` `-TimeoutMinutes` `-PollSeconds` `-UpdateBaseUrl` `-LogPath`</sub>
 
 </details>
 
