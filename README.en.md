@@ -399,6 +399,17 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 </details>
 
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> + <img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>AqNet will not open or is stuck updating</b></summary>
+
+Repairs AqNet: wipes the user's local copy, relaunches it, accepts the update and watches until it is up.<br>[`07-repair-aqnet`](06-applications/07-repair-aqnet.ps1)
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\07-repair-aqnet.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/06-applications/07-repair-aqnet.ps1 -OutFile $f; & $f
+```
+<sub>Parameters: `-DryRun` `-UserName` `-KeepFolder` `-RestoreConfig` `-NoLaunch` `-StallMinutes` `-MaxAttempts` `-TimeoutMinutes` `-PollSeconds` `-UpdateBaseUrl` `-LogPath`</sub>
+
+</details>
+
 ## <img src=".github/icons/laptop.svg" width="20" height="20" align="top" alt=""> 07 - Endpoint
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Disk full</b></summary>

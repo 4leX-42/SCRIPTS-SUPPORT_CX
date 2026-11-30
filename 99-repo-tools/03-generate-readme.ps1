@@ -121,6 +121,7 @@ $titulos = @{
     '04-install-pdfelement-imanage.ps1'           = @('Instalar PDFelement e iManage', 'Install PDFelement and iManage')
     '05-diagnose-installers.ps1'                  = @('Parametros silenciosos de un instalador','Which silent switches an installer takes')
     '06-repair-mitel-client.ps1'                  = @('Reparar Mitel Connect / MiCollab', 'Repair Mitel Connect / MiCollab')
+    '07-repair-aqnet.ps1'                         = @('AqNet no abre o se queda actualizando', 'AqNet will not open or is stuck updating')
     '01-disk-usage.ps1'                           = @('Disco lleno', 'Disk full')
     '02-bitlocker-recovery-key.ps1'               = @('Clave de recuperacion de BitLocker', 'BitLocker recovery key')
     '03-fix-random-shutdowns.ps1'                 = @('Apagados o reinicios inesperados', 'Unexpected shutdowns or restarts')
