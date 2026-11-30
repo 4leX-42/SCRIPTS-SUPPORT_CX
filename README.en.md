@@ -399,7 +399,7 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 </details>
 
-<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> + <img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>AqNet will not open or is stuck updating</b></summary>
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>AqNet will not open or is stuck updating</b></summary>
 
 Repairs AqNet: wipes the user's local copy, relaunches it, accepts the update and watches until it is up.<br>[`07-repair-aqnet`](06-applications/07-repair-aqnet.ps1)
 

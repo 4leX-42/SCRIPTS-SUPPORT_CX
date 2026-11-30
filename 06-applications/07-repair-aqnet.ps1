@@ -110,11 +110,11 @@
     Sin borrar la copia local, con mas paciencia para una actualizacion lenta.
 
 .NOTES
-    Contexto: mixto
+    Contexto: admin
     PowerShell 5.1 y 7, Windows 10 y 11. Sin modulos externos.
-    Con la cuenta del propio usuario basta sin elevar. Si se ejecuta con otra cuenta tiene
-    que ser elevado: borra en el perfil ajeno y lanza AqNet en la sesion del usuario con una
-    tarea programada de un solo uso, que se borra al terminar.
+    Solo elevado: PowerShell como administrador o la consola SYSTEM de la herramienta remota.
+    Sin admin se para al empezar. AqNet se lanza siempre en la sesion del usuario y sin
+    elevar, con una tarea programada de un solo uso que se borra al momento.
     Codigos de salida: 0 AqNet operativo, 1 no arranco tras los reintentos, 2 falta algo
     (AqNet no instalado, sin usuario, sin permisos), 3 necesita al usuario (conexion a BD).
 #>
@@ -480,10 +480,6 @@ function Start-AqNetForUser {
     $wd = Split-Path $Exe -Parent
     if ($script:DryRun) { Write-Log "[SIMULACION] Se lanzaria $Exe en la sesion de $($script:User.Account)" 'DRYRUN'; return $true }
     $script:LaunchTime = Get-Date
-    if ($script:User.IsMe -and -not (Test-IsAdmin)) {
-        try { Start-Process -FilePath $Exe -WorkingDirectory $wd -ErrorAction Stop; Write-Log "Lanzado $Exe" 'OK'; return $true }
-        catch { Write-Log "No se pudo lanzar: $($_.Exception.Message)" 'ERROR'; return $false }
-    }
     return (Start-UserTask -Exe $Exe -WorkDir $wd -Label $Exe)
 }
 
@@ -773,10 +769,6 @@ function Install-OfficialPackage {
     # El actualizador espera hasta 30 s a que AqNet se cierre: se cierra antes para no gastar esa espera.
     Stop-AqNet -Reason 'instalar el paquete oficial'
     $updArgs = "`"$exeLocal`" `"$extract`" `"$backup`""
-    if ($script:User.IsMe -and -not (Test-IsAdmin)) {
-        try { Start-Process -FilePath $upd -ArgumentList $updArgs -WorkingDirectory $extract -ErrorAction Stop; Write-Log 'Lanzado Aquilum.Upd.exe' 'OK'; return $true }
-        catch { Write-Log "No se pudo lanzar Aquilum.Upd.exe: $($_.Exception.Message)" 'ERROR'; return $false }
-    }
     return (Start-UserTask -Exe $upd -Arguments $updArgs -WorkDir $extract -Label 'Aquilum.Upd.exe')
 }
 
@@ -925,6 +917,10 @@ $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $os = ''
 try { $o = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $os = "$($o.Caption) $($o.Version)" } catch {}
 Write-Log "Equipo: $env:COMPUTERNAME | $os | PowerShell $($PSVersionTable.PSVersion) | cuenta: $me | admin: $isAdmin" 'INFO'
+if (-not $isAdmin) {
+    Write-Log 'Hace falta PowerShell como administrador (o la consola SYSTEM de la herramienta remota). Abrela y vuelve a pegar el comando.' 'ERROR'
+    exit 2
+}
 
 # ------------------------------------------------------------------ FASE 1
 Write-Section 'FASE 1 - Usuario con sesion'
@@ -934,13 +930,7 @@ if (-not $script:User -or -not $script:User.RootDir) {
     exit 2
 }
 Write-Log ("Usuario: {0} | SID {1} | sesion {2} | perfil {3}" -f $script:User.Account, $script:User.Sid, $script:User.Session, $script:User.ProfilePath) 'INFO'
-if (-not $script:User.IsMe) {
-    Write-Log "El script corre como $me, distinto del usuario afectado." 'INFO'
-    if (-not $isAdmin) {
-        Write-Log 'Con otra cuenta hace falta una consola elevada (borrar en su perfil y lanzar en su sesion).' 'ERROR'
-        exit 2
-    }
-}
+if (-not $script:User.IsMe) { Write-Log "El script corre como $me, distinto del usuario afectado." 'INFO' }
 if ($null -eq $script:User.Session -and -not $NoLaunch) {
     Write-Log 'El usuario no tiene sesion de escritorio abierta: se limpia pero no se puede lanzar AqNet.' 'WARN'
     $NoLaunch = $true
