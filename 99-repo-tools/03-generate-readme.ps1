@@ -77,23 +77,6 @@ $secciones = @(
     @{ Carpeta = '99-repo-tools';   ES = '99 - Herramientas del repo';        EN = '99 - Repo tools'; Icono = 'wrench' }
 )
 
-# Seccion 0: los que se usan a diario. No son copias, son los mismos ficheros que siguen
-# viviendo en su carpeta; aqui solo se listan otra vez para tenerlos a mano. El orden es el
-# de uso real en una incidencia de identidad, no el de las carpetas.
-# El nombre va en ingles en los dos README: identifica la operacion, no la describe.
-# Args: parametros que se anaden a la linea de How to run cuando el valor por defecto del
-# script no arregla nada (03-repair-credential-cache arranca en Diagnose, solo lectura;
-# aqui va en la reparacion segura de su ayuda, con backup y Restore para deshacer).
-$destacados = @(
-    @{ Ruta = '01-identity-cache/01-clear-cached-accounts.ps1'; Nombre = 'Identity Cache Purge' }
-    @{ Ruta = '01-identity-cache/02-reset-stale-tenant-v2.1.ps1'; Nombre = 'Stale Tenant Reset' }
-    @{ Ruta = '01-identity-cache/03-repair-credential-cache-with-restore.ps1'; Nombre = 'Credential Cache Repair'; Args = '-Mode Repair -CloseApps' }
-    @{ Ruta = '03-onedrive/03-shorten-long-paths.ps1'; Nombre = 'OneDrive Long Path Fix' }
-    @{ Ruta = '00-copy-paste/03-endpoint-report.ps1'; Nombre = 'Endpoint Technical Audit' }
-    @{ Ruta = '03-onedrive/01-remediate-onedrive-tiered.ps1'; Nombre = 'OneDrive Tiered Remediation' }
-    @{ Ruta = '04-teams/01-repair-teams-signin.ps1'; Nombre = 'Teams Authentication Reset' }
-)
-
 # Titulo corto de cada script, por sintoma: es la unica linea que se ve con el indice
 # plegado, asi que tiene que leerse de un vistazo. ES sin tildes (las pone es-accents.ini).
 # Un script sin entrada aqui sale con su .SYNOPSIS entero: largo, pero no se pierde.
@@ -296,30 +279,6 @@ function New-Indice([string]$idioma) {
     }
     [void]$sb.AppendLine($saltos -join ' | ')
     [void]$sb.AppendLine()
-
-    # Los destacados salen antes que ninguna carpeta: es la lista que se abre a diario.
-    [void]$sb.AppendLine("## $(Get-Icono 'pin') 0 - LAS MAINS")
-    [void]$sb.AppendLine()
-    foreach ($d in $destacados) {
-        # Un destacado que apunta a un fichero renombrado seria un enlace roto en la
-        # primera tabla del README: mejor que falle la generacion.
-        if (-not (Test-Path (Join-Path $raiz ($d.Ruta -replace '/', '\')))) {
-            throw "Destacado inexistente: $($d.Ruta)"
-        }
-        $nombre = Split-Path $d.Ruta -Leaf
-        $base = [IO.Path]::GetFileNameWithoutExtension($nombre)
-        $esDe00 = $d.Ruta.StartsWith('00-copy-paste/')
-        if ($esDe00) {
-            $v = if ($indicePaste -and $indicePaste.ContainsKey($nombre)) { $indicePaste[$nombre].Ventana } else { 'usuario' }
-            $cuenta = Get-Etiqueta $v $idioma
-        } else {
-            $cuenta = Get-Contexto (Join-Path $raiz ($d.Ruta -replace '/', '\')) $idioma
-        }
-        $icoD = Get-Icono ($secciones | Where-Object { $d.Ruta.StartsWith($_.Carpeta + '/') } | Select-Object -First 1).Icono
-        $descD = if ($esDe00) { $indicePaste[$nombre].$idioma } else { (Get-Sinopsis (Join-Path $raiz ($d.Ruta -replace '/', '\'))).$idioma }
-        if ($idioma -eq 'ES') { $descD = Add-Tildes $descD }
-        Add-Ficha $sb "$cuenta $icoD <b>$($d.Nombre)</b>" "$descD<br>[``$base``]($($d.Ruta))" (Get-UnaLinea $d.Ruta $d.Args) $null
-    }
 
     foreach ($sec in $secciones) {
         $dir = Join-Path $raiz $sec.Carpeta
