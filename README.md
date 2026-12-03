@@ -1,4 +1,4 @@
-﻿# SCRIPTS-SUPPORT_CX
+# SCRIPTS-SUPPORT_CX
 
 🇬🇧 [English](README.en.md)
 
@@ -494,6 +494,33 @@ Crea un certificado en este equipo y lo registra en una app de Entra ID sin quit
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-register-app-certificate.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/11-certificates/02-register-app-certificate.ps1 -OutFile $f; & $f
 ```
 <sub>Parámetros: `-AppId` `-TenantId` `-Years` `-Subject` `-OutDir` `-New` `-DryRun` `-ClientId`</sub>
+
+</details>
+
+<details><summary><img src=".github/icons/badge-usuario.svg" height="20" align="top" alt="usuario"> <b>Ver qué certificados del equipo tienen clave privada</b></summary>
+
+Lista **Equipo local → Personal** y muestra `Si` o `No` en `ClavePrivada`. Es una consulta de solo lectura y no muestra el material de la clave.<br>[`03-list-local-certificate-keys`](11-certificates/03-list-local-certificate-keys.ps1)
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\11-certificates\03-list-local-certificate-keys.ps1"
+```
+
+</details>
+
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Migrar certificados personales entre equipos</b></summary>
+
+Exporta los certificados y sus claves exportables en archivos `.pfx` protegidos por una contraseña nueva. Si una clave no se puede copiar, guarda el certificado público como `.cer` y avisa.<br>[`04-move-personal-certificates`](11-certificates/04-move-personal-certificates.ps1)
+
+Desde la raíz del repositorio, abre Windows PowerShell como administrador para `-Scope LocalMachine`. Para **Usuario actual → Personal**, ejecuta con la cuenta propietaria y usa `-Scope CurrentUser` (valor predeterminado).
+
+```powershell
+# Origen: exporta a una carpeta nueva
+.\11-certificates\04-move-personal-certificates.ps1 -Scope LocalMachine -Path "$env:LOCALAPPDATA\Certificados-Equipo"
+# Destino: copia la carpeta y pasa su ruta a -Path
+.\11-certificates\04-move-personal-certificates.ps1 -Import -Scope LocalMachine -Path ".\Certificados-Equipo"
+```
+
+Añade `-WhatIf` para simular. Escribe la misma contraseña al importar. Conserva la copia de los `.pfx` en una ubicación protegida.
 
 </details>
 

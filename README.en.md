@@ -1,4 +1,4 @@
-﻿# SCRIPTS-SUPPORT_CX
+# SCRIPTS-SUPPORT_CX
 
 Endpoint remediation on the user's machine. Self-contained, no dependencies. PowerShell 5.1 and 7, Windows 10 and 11.
 
@@ -496,6 +496,33 @@ Creates a certificate on this computer and adds it to an Entra ID app without re
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-register-app-certificate.ps1"; irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/11-certificates/02-register-app-certificate.ps1 -OutFile $f; & $f
 ```
 <sub>Parameters: `-AppId` `-TenantId` `-Years` `-Subject` `-OutDir` `-New` `-DryRun` `-ClientId`</sub>
+
+</details>
+
+<details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Check which computer certificates have a private key</b></summary>
+
+Lists **Local Computer → Personal** and reports `Si` (yes) or `No` in `ClavePrivada`. This read-only check never displays key material.<br>[`03-list-local-certificate-keys`](11-certificates/03-list-local-certificate-keys.ps1)
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\11-certificates\03-list-local-certificate-keys.ps1"
+```
+
+</details>
+
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Move personal certificates between computers</b></summary>
+
+Exports certificates and their exportable private keys to password-protected `.pfx` files. If a key cannot be copied, it saves the public certificate as `.cer` and reports the limitation.<br>[`04-move-personal-certificates`](11-certificates/04-move-personal-certificates.ps1)
+
+From the repository root, open Windows PowerShell as an administrator for `-Scope LocalMachine`. For **Current User → Personal**, run as the certificate owner and use `-Scope CurrentUser` (the default).
+
+```powershell
+# Source: export to a new folder
+.\11-certificates\04-move-personal-certificates.ps1 -Scope LocalMachine -Path "$env:LOCALAPPDATA\Certificados-Equipo"
+# Destination: copy the folder and pass its location to -Path
+.\11-certificates\04-move-personal-certificates.ps1 -Import -Scope LocalMachine -Path ".\Certificados-Equipo"
+```
+
+Use `-WhatIf` to preview. Enter the same password when importing. Keep the `.pfx` backup in a protected location.
 
 </details>
 
