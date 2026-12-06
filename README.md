@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/andersen-labs/.github/main/profile/assets/repos/SCRIPTS-SUPPORT_CX.svg" width="100%" alt="SCRIPTS-SUPPORT_CX"></p>
+
 # SCRIPTS-SUPPORT_CX
 
 🇬🇧 [English](README.en.md)
