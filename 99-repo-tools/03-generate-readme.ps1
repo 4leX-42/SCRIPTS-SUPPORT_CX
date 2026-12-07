@@ -125,7 +125,7 @@ $titulos = @{
     '03-generate-readme.ps1'                      = @('Regenerar los README', 'Rebuild the READMEs')
 }
 
-$urlRaw ='https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main'
+$urlRaw ='https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main'
 
 # Linea unica para pegar en la consola del usuario: descarga de main y ejecuta, en 5.1 y 7.
 # - TLS 1.2 forzado: 5.1 en equipos viejos negocia TLS 1.0 y GitHub lo rechaza.
