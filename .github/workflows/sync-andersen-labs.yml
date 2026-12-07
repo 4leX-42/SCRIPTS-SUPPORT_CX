@@ -2,7 +2,7 @@
 # 1. Brings what teammates merged in the org into this repo's main.
 # 2. Sends this repo's new commits to the org as a PR and merges it (authors are kept).
 # Needs the secret ORG_SYNC_TOKEN: fine-grained token, resource owner andersen-labs,
-# only SCRIPTS-SUPPORT_CX, Contents and Pull requests read/write. Without it the job is skipped.
+# only SCRIPTS-SUPPORT_CX, Contents, Pull requests and Workflows read/write. Without it the job is skipped.
 name: Sync with andersen-labs
 
 on:
@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   sync:
+    # The file also reaches the org copy with the sync; there it must do nothing.
+    if: github.repository == '4leX-42/SCRIPTS-SUPPORT_CX'
     runs-on: ubuntu-latest
     env:
       ORG_REPO: andersen-labs/SCRIPTS-SUPPORT_CX
