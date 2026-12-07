@@ -59,7 +59,7 @@ Si la consola trunca líneas largas al pegar (el informe sale sin `[FIN]`), usar
 sola línea, que no pega código ninguno:
 
 ```powershell
-irm https://raw.githubusercontent.com/4leX-42/SCRIPTS-SUPPORT_CX/main/00-copy-paste/02-onedrive-status.ps1 | iex
+irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/00-copy-paste/02-onedrive-status.ps1 | iex
 ```
 
 Cambiando el nombre del fichero se lanza cualquier otro informe. Requiere salida a Internet;
