@@ -407,9 +407,9 @@ $f="E:\rescate-admin-local.bat"; [Net.ServicePointManager]::SecurityProtocol=307
 
 ## <img src=".github/icons/router.svg" width="20" height="20" align="top" alt=""> 08 - Network
 
-<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Slow or dropping Wi-Fi</b></summary>
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Slow network: dropping Wi-Fi or cable stuck at 100 Mbps</b></summary>
 
-Disables Wi-Fi adapter power saving and switches to the high performance power plan.<br>[`01-optimize-wifi-adapter`](08-network/01-optimize-wifi-adapter.ps1)
+Disables Wi-Fi and Ethernet adapter power saving, switches to high performance and warns when a cable links at 100 Mbps.<br>[`01-optimize-wifi-adapter`](08-network/01-optimize-wifi-adapter.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-optimize-wifi-adapter.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/08-network/01-optimize-wifi-adapter.ps1 -OutFile $f; & $f

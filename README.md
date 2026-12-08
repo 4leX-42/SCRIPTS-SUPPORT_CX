@@ -407,9 +407,9 @@ $f="E:\rescate-admin-local.bat"; [Net.ServicePointManager]::SecurityProtocol=307
 
 ## <img src=".github/icons/router.svg" width="20" height="20" align="top" alt=""> 08 - Network
 
-<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Wi-Fi lenta o que se corta</b></summary>
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Red lenta: Wi-Fi que se corta o cable a 100 Mbps</b></summary>
 
-Quita el ahorro de energía de la tarjeta Wi-Fi y pone el plan de alto rendimiento.<br>[`01-optimize-wifi-adapter`](08-network/01-optimize-wifi-adapter.ps1)
+Quita el ahorro de energía de la tarjeta Wi-Fi o de cable, pone el plan de alto rendimiento y avisa si el cable enlaza a 100 Mbps.<br>[`01-optimize-wifi-adapter`](08-network/01-optimize-wifi-adapter.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-optimize-wifi-adapter.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/08-network/01-optimize-wifi-adapter.ps1 -OutFile $f; & $f
