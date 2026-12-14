@@ -2,9 +2,11 @@
 
 <#
 .SYNOPSIS
-    [ES] Rehace el perfil de Outlook clasico conservando los .pst y .ost y lo recrea con la misma cuenta.
-    [EN] Rebuilds the classic Outlook profile keeping .pst and .ost files and recreates it with the same account.
+    [ES] Rehace el perfil de Outlook clasico conservando los .pst y .ost y lo recrea con la misma cuenta. Borra OneAuth del usuario objetivo.
+    [EN] Rebuilds the classic Outlook profile keeping .pst and .ost files and recreates it with the same account. Deletes the target user's OneAuth cache.
 .DESCRIPTION
+    Elimina por completo la cache OneAuth del usuario objetivo. Se regenera al iniciar sesion.
+
     Pensado para reconstruir desde cero los perfiles de Outlook cuando el
     cliente deja de recibir correo en la bandeja de entrada y no se localiza
     la causa.
@@ -60,6 +62,10 @@
 .PARAMETER WhatIf
     Simulacion: registra lo que haria pero NO borra ni crea nada.
 
+.PARAMETER TargetUser
+    Usuario de Windows para OneAuth (DOMINIO\usuario o usuario). Si se omite,
+    detecta la sesion interactiva. Las demas operaciones conservan su propio contexto.
+
 .NOTES
     Contexto: usuario
     - EJECUTAR EN LA SESION DEL USUARIO AFECTADO. Las claves estan en HKCU
@@ -93,17 +99,14 @@ param(
     [string]$ProfileName = 'Outlook',
     [switch]$NoRecreate,
     [int]$WaitSeconds = 600,
-    [switch]$Force
+    [switch]$Force,
+    [string]$TargetUser
 )
 
 # ---------------------------------------------------------------------------
 # Preparacion: carpeta de trabajo, log y backup
 # ---------------------------------------------------------------------------
-$stamp     = Get-Date -Format 'yyyyMMdd_HHmmss'
-$logDir    = Join-Path $env:TEMP "Outlook-Cleanup_$stamp"
-$backupDir = Join-Path $logDir 'registry-backup'
-New-Item -ItemType Directory -Path $backupDir -Force -WhatIf:$false | Out-Null
-$logFile   = Join-Path $logDir 'cleanup.log'
+$logFile = $null
 $mailRx    = '^[^@\s]+@[^@\s]+\.[^@\s]+$'
 
 function Write-Log {
@@ -117,7 +120,196 @@ function Write-Log {
         'SKIP'  { 'DarkGray' } default { 'Gray' }
     }
     Write-Host $line -ForegroundColor $color
-    Add-Content -Path $logFile -Value $line -Encoding UTF8 -WhatIf:$false
+    if ($logFile -and -not $WhatIfPreference) { Add-Content -Path $logFile -Value $line -Encoding UTF8 }
+}
+
+# --- BEGIN OneAuth helper v1 ---
+function Get-TargetUserProfile {
+    param([string]$TargetUser)
+
+    $currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $currentSid = $currentIdentity.User.Value
+    $currentSession = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+    $explorers = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    $candidates = @(
+        foreach ($explorer in $explorers) {
+            try {
+                $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwner -ErrorAction Stop
+                $ownerSid = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid -ErrorAction Stop
+                if ($owner.ReturnValue -eq 0 -and $ownerSid.ReturnValue -eq 0 -and $owner.User -and $ownerSid.Sid) {
+                    [pscustomobject]@{
+                        UserName  = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { $owner.User }
+                        Sid       = $ownerSid.Sid
+                        SessionId = [int]$explorer.SessionId
+                    }
+                }
+            } catch { }
+        }
+    )
+    $candidates = @($candidates | Sort-Object Sid, SessionId -Unique)
+    $sessions = ($candidates | ForEach-Object { "$($_.UserName) (sesion $($_.SessionId))" }) -join ', '
+    if (-not $sessions) { $sessions = 'ninguna con propietario identificado' }
+
+    $matchesInScope = $candidates
+    if ($TargetUser) {
+        $matchesInScope = @($candidates | Where-Object {
+            $_.UserName -eq $TargetUser -or ($_.UserName -split '\\')[-1] -eq $TargetUser
+        })
+        if ($matchesInScope.Count -eq 0 -and $candidates.Count -gt 0) {
+            throw "OneAuth: -TargetUser '$TargetUser' no tiene una sesion detectada. Sesiones: $sessions."
+        }
+        if (@($matchesInScope | Select-Object -ExpandProperty Sid -Unique).Count -gt 1) {
+            throw "OneAuth: indica -TargetUser con DOMINIO\usuario. Sesiones: $sessions."
+        }
+    }
+
+    $selected = $null
+    $here = @($matchesInScope | Where-Object { $_.SessionId -eq $currentSession })
+    if ($here.Count -eq 1) {
+        $selected = $here[0]
+    } elseif ($matchesInScope.Count -eq 1) {
+        $selected = $matchesInScope[0]
+    } elseif (-not $TargetUser -or $candidates.Count -eq 0) {
+        try {
+            $consoleName = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
+            if ($consoleName -and (-not $TargetUser -or $consoleName -eq $TargetUser -or
+                    ($consoleName -split '\\')[-1] -eq $TargetUser)) {
+                $consoleSid = ([Security.Principal.NTAccount]$consoleName).Translate(
+                    [Security.Principal.SecurityIdentifier]).Value
+                $consoleSessions = @($candidates | Where-Object { $_.Sid -eq $consoleSid })
+                if ($consoleSessions.Count -eq 1) {
+                    $selected = $consoleSessions[0]
+                } elseif ($candidates.Count -eq 0) {
+                    $selected = [pscustomobject]@{
+                        UserName  = $consoleName
+                        Sid       = $consoleSid
+                        SessionId = if ($consoleSid -eq $currentSid) { $currentSession } else { $null }
+                    }
+                }
+            }
+        } catch { }
+    }
+
+    if (-not $selected -and $matchesInScope.Count -gt 1) {
+        throw "OneAuth: no se pudo elegir una sesion. Indica -TargetUser y ejecuta desde su sesion si hay varias para la misma cuenta. Sesiones: $sessions."
+    }
+    if (-not $selected -and $TargetUser -and $currentIdentity.Name -ne $TargetUser -and
+            ($currentIdentity.Name -split '\\')[-1] -ne $TargetUser) {
+        throw "OneAuth: no se pudo resolver -TargetUser '$TargetUser'. Sesiones: $sessions."
+    }
+
+    if ($selected) {
+        $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($selected.Sid)"
+        $profileEntry = Get-ItemProperty -LiteralPath $key -Name ProfileImagePath -ErrorAction SilentlyContinue
+        if ($profileEntry -and $profileEntry.ProfileImagePath) {
+            $profilePath = [Environment]::ExpandEnvironmentVariables($profileEntry.ProfileImagePath)
+            return [pscustomobject]@{
+                UserName      = $selected.UserName
+                Sid           = $selected.Sid
+                ProfilePath   = $profilePath
+                LocalAppData  = Join-Path $profilePath 'AppData\Local'
+                SessionId     = $selected.SessionId
+                SameAsCurrent = $selected.Sid -eq $currentSid
+            }
+        }
+        if ($selected.Sid -ne $currentSid) {
+            throw "OneAuth: no se encontro ProfileImagePath para $($selected.UserName) ($($selected.Sid))."
+        }
+    }
+
+    [pscustomobject]@{
+        UserName      = $currentIdentity.Name
+        Sid           = $currentSid
+        ProfilePath   = $env:USERPROFILE
+        LocalAppData  = $env:LOCALAPPDATA
+        SessionId     = if ($selected) { $selected.SessionId } else { $currentSession }
+        SameAsCurrent = $true
+    }
+}
+
+function Remove-OneAuthCache {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]$Target,
+        [switch]$DryRun,
+        [switch]$SkipProcessStop,
+        [switch]$KeepOutlook,
+        [scriptblock]$LogMessage = { param($message, $level) Write-Host "[$level] $message" }
+    )
+
+    try {
+        $cachePath = Join-Path $Target.LocalAppData 'Microsoft\OneAuth' -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $cachePath -ErrorAction Stop)) {
+            & $LogMessage "OneAuth not present: $cachePath" 'INFO'
+            return
+        }
+        if ($DryRun -or $WhatIfPreference) {
+            & $LogMessage "[SIMULACION] OneAuth: borraria $cachePath" 'INFO'
+            return
+        }
+        if (-not $PSCmdlet.ShouldProcess($cachePath, 'Cerrar aplicaciones de la sesion y borrar OneAuth')) { return }
+
+        if (-not $SkipProcessStop) {
+            if ($null -eq $Target.SessionId) {
+                & $LogMessage 'OneAuth: no se pudo identificar la sesion para cerrar aplicaciones.' 'WARN'
+            } else {
+                $processNames = @('olk', 'OUTLOOK', 'ms-teams', 'msteams', 'Teams', 'WINWORD',
+                    'EXCEL', 'POWERPNT', 'ONENOTE', 'MSACCESS', 'MSPUB', 'lync', 'OneDrive')
+                if ($KeepOutlook) { $processNames = @($processNames | Where-Object { $_ -notin 'OUTLOOK', 'olk' }) }
+                $lockers = Get-Process -Name $processNames -ErrorAction SilentlyContinue |
+                    Where-Object { $_.SessionId -eq $Target.SessionId }
+                foreach ($locker in $lockers) {
+                    try {
+                        Stop-Process -InputObject $locker -Force -Confirm:$false -ErrorAction Stop
+                    } catch {
+                        & $LogMessage "OneAuth: no se pudo cerrar el proceso $($locker.Id): $($_.Exception.Message)" 'WARN'
+                    }
+                }
+            }
+        }
+
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $reason = 'la carpeta sigue presente'
+            try {
+                Remove-Item -LiteralPath $cachePath -Recurse -Force -Confirm:$false -ErrorAction Stop
+            } catch {
+                $reason = $_.Exception.Message
+            }
+            if (-not (Test-Path -LiteralPath $cachePath -ErrorAction Stop)) {
+                & $LogMessage "OneAuth OK: $cachePath" 'OK'
+                return
+            }
+            if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+        }
+        & $LogMessage "OneAuth FAIL: $cachePath ($reason)" 'WARN'
+    } catch {
+        & $LogMessage "OneAuth FAIL: $($_.Exception.Message)" 'WARN'
+    }
+}
+# --- END OneAuth helper v1 ---
+
+try {
+    $oneAuthTarget = Get-TargetUserProfile
+    if ($TargetUser) {
+        $requested = Get-TargetUserProfile -TargetUser $TargetUser
+        if ($requested.Sid -ne $oneAuthTarget.Sid) {
+            throw 'El usuario indicado no coincide con el de la sesion interactiva.'
+        }
+    }
+    if (-not $oneAuthTarget.SameAsCurrent) {
+        throw 'El PowerShell actual pertenece a otra cuenta.'
+    }
+} catch {
+    Write-Log "$($_.Exception.Message) Ejecuta el script en el PowerShell normal del usuario afectado, sin elevar." 'ERROR'
+    exit 1
+}
+
+$stamp     = Get-Date -Format 'yyyyMMdd_HHmmss'
+$logDir    = Join-Path $env:TEMP "Outlook-Cleanup_$stamp"
+$backupDir = Join-Path $logDir 'registry-backup'
+$logFile   = Join-Path $logDir 'cleanup.log'
+if (-not $WhatIfPreference) {
+    New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop | Out-Null
 }
 
 # ---------------------------------------------------------------------------
@@ -253,7 +445,7 @@ elseif ($Email)   { Write-Log "Perfil nuevo   : '$ProfileName' con $Email  [orig
 else              { Write-Log "Perfil nuevo   : '$ProfileName' vacio (no se detecto ninguna cuenta)" 'WARN' }
 Write-Host ''
 Write-Host 'Se CONSERVAN los archivos de datos (.pst / .ost).' -ForegroundColor Green
-Write-Host 'Se ELIMINAN perfiles, cuentas, Autodiscover y credenciales cacheadas.' -ForegroundColor Yellow
+Write-Host 'Se ELIMINAN perfiles, cuentas, Autodiscover, credenciales cacheadas y OneAuth.' -ForegroundColor Yellow
 Write-Host ''
 
 if (-not $Force -and -not $WhatIfPreference) {
@@ -286,6 +478,7 @@ if (-not $procs) {
     }
     if (Get-Process -Name 'outlook' -ErrorAction SilentlyContinue) {
         Write-Log 'NO se pudo cerrar Outlook. Cierralo manualmente y reintenta.' 'ERROR'
+        exit 1
     } else {
         Write-Log 'Outlook cerrado.' 'OK'
     }
@@ -299,9 +492,11 @@ foreach ($root in $officeRoots) { Write-Log "Detectado: $root" 'INFO' }
 if (-not $officeRoots) { Write-Log 'No se detectaron claves de Outlook bajo Office.' 'WARN' }
 $accFile = Join-Path $logDir 'accounts.txt'
 if ($accounts) {
-    $accounts | ForEach-Object { "{0}`t{1}`t{2}" -f $_.Email, $_.Profile, $(if ($_.Default) { 'default' } else { '' }) } |
-        Set-Content -Path $accFile -Encoding UTF8 -WhatIf:$false
-    Write-Log "Cuentas guardadas en $accFile" 'OK'
+    if (-not $WhatIfPreference) {
+        $accounts | ForEach-Object { "{0}`t{1}`t{2}" -f $_.Email, $_.Profile, $(if ($_.Default) { 'default' } else { '' }) } |
+            Set-Content -Path $accFile -Encoding UTF8 -ErrorAction Stop
+        Write-Log "Cuentas guardadas en $accFile" 'OK'
+    }
     if ($accounts.Count -gt 1) {
         Write-Log "Solo se recrea la principal. Anadir a mano: $(($accounts | Select-Object -Skip 1 | ForEach-Object { $_.Email }) -join ', ')" 'WARN'
     }
@@ -356,6 +551,12 @@ if (Test-Path $outlookData) {
 #    Causa muy habitual de fallos de autenticacion / no recibir correo.
 # ---------------------------------------------------------------------------
 Write-Log '--- 5. Limpiando credenciales de Office/Outlook/Exchange ---' 'INFO'
+try {
+    Remove-OneAuthCache -Target $oneAuthTarget -LogMessage { param($message, $level); Write-Log $message $level }
+} catch {
+    Write-Log "OneAuth FAIL: $($_.Exception.Message)" 'WARN'
+}
+
 $credPatterns = @('MicrosoftOffice', 'Outlook', 'Exchange', 'outlook.office365.com', 'autodiscover', 'msoidssp')
 try {
     $targets = cmdkey /list |
@@ -389,7 +590,7 @@ if ($ClearAutoComplete) {
             Write-Log '[SIMULACION] Vaciaria RoamCache' 'INFO'
         } else {
             try {
-                Get-ChildItem $roam -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                Get-ChildItem -LiteralPath $roam -File -ErrorAction Stop | Remove-Item -Force -ErrorAction Stop
                 Write-Log 'RoamCache (autocompletado) vaciada.' 'OK'
             } catch {
                 Write-Log "Error en RoamCache: $($_.Exception.Message)" 'WARN'
@@ -434,8 +635,10 @@ if (-not $NoRecreate) {
     $olRoot   = "$officeBase\$mainVer\Outlook"
     $newProf  = "$olRoot\Profiles\$ProfileName"
     $adKey    = "$olRoot\AutoDiscover"
-    $polZero  = (Get-ItemProperty "HKCU:\Software\Policies\Microsoft\Office\$mainVer\Outlook\AutoDiscover" -ErrorAction SilentlyContinue).ZeroConfigExchange -eq 1
-    $useZero  = (-not $polZero) -and $Email -and $upn -and ($Email -eq $upn)
+    $policy = Get-ItemProperty "HKCU:\Software\Policies\Microsoft\Office\$mainVer\Outlook\AutoDiscover" -ErrorAction SilentlyContinue
+    $polZero = $policy -and ($policy.ZeroConfigExchange -eq 1)
+    $policySet = $policy -and $policy.PSObject.Properties['ZeroConfigExchange']
+    $useZero = (-not $policySet) -and $Email -and $upn -and ($Email -eq $upn)
     $olExe    = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE' -ErrorAction SilentlyContinue).'(default)'
     if (-not $olExe -or -not (Test-Path $olExe)) { $olExe = 'outlook.exe' }
 
@@ -460,34 +663,55 @@ if (-not $NoRecreate) {
     }
 
     if ($recreated) {
-        if ($useZero) {
-            New-Item -Path $adKey -Force | Out-Null
-            New-ItemProperty -Path $adKey -Name 'ZeroConfigExchange' -Value 1 -PropertyType DWord -Force | Out-Null
-        }
-        if ($Email) {
-            try { Set-Clipboard -Value $Email; Write-Log "Correo copiado al portapapeles: $Email" 'OK' } catch { }
-        }
+        $temporaryZero = $false
         try {
-            Start-Process -FilePath $olExe -ArgumentList '/profile', "`"$ProfileName`"" -ErrorAction Stop
-            Write-Log 'Outlook abierto con el perfil nuevo.' 'OK'
-        } catch {
-            Write-Log "No se pudo abrir Outlook: $($_.Exception.Message)" 'ERROR'
-        }
-
-        if ($useZero) {
-            Write-Log "Esperando a que Outlook cree la cuenta (max $WaitSeconds s). Introduce la contrasena si la pide." 'INFO'
-            $deadline = (Get-Date).AddSeconds($WaitSeconds)
-            $created  = $false
-            Start-Sleep -Seconds 10
-            while ((Get-Date) -lt $deadline) {
-                if (Get-ChildItem "$newProf\9375CFF0413111d3B88A00104B2A6676" -ErrorAction SilentlyContinue) { $created = $true; break }
-                if (-not (Get-Process -Name 'outlook' -ErrorAction SilentlyContinue)) { break }
-                Start-Sleep -Seconds 5
+            if ($useZero) {
+                if (-not (Test-Path -LiteralPath $adKey)) {
+                    New-Item -Path $adKey -Force -ErrorAction Stop | Out-Null
+                }
+                $settings = Get-ItemProperty -LiteralPath $adKey -ErrorAction Stop
+                if (-not $settings.PSObject.Properties['ZeroConfigExchange']) {
+                    New-ItemProperty -LiteralPath $adKey -Name ZeroConfigExchange -Value 1 -PropertyType DWord -ErrorAction Stop | Out-Null
+                    $temporaryZero = $true
+                }
             }
-            # Con ZeroConfigExchange activo no se pueden crear perfiles a mano: se retira siempre
-            Remove-ItemProperty -Path $adKey -Name 'ZeroConfigExchange' -Force -ErrorAction SilentlyContinue
-            if ($created) { Write-Log "Cuenta creada en el perfil '$ProfileName'. ZeroConfigExchange retirado." 'OK' }
-            else          { Write-Log 'Outlook no creo la cuenta a tiempo. ZeroConfigExchange retirado: al reabrir Outlook saldra el asistente (Ctrl+V + contrasena).' 'WARN' }
+            if ($Email) {
+                try { Set-Clipboard -Value $Email -ErrorAction Stop; Write-Log "Correo copiado al portapapeles: $Email" 'OK' }
+                catch { Write-Log "No se pudo copiar el correo: $($_.Exception.Message)" 'WARN' }
+            }
+            Start-Process -FilePath $olExe -ArgumentList '/profile', ('"{0}"' -f $ProfileName) -ErrorAction Stop
+            Write-Log 'Outlook abierto con el perfil nuevo.' 'OK'
+
+            if ($temporaryZero) {
+                Write-Log "Esperando a que Outlook cree la cuenta (max $WaitSeconds s)." 'INFO'
+                $deadline = (Get-Date).AddSeconds($WaitSeconds)
+                $created = $false
+                do {
+                    $created = [bool](Get-OutlookAccounts -Roots $olRoot | Where-Object {
+                        $_.Profile -eq $ProfileName -and $_.Email -eq $Email
+                    } | Select-Object -First 1)
+                    if ($created -or -not (Get-Process -Name 'outlook' -ErrorAction SilentlyContinue)) { break }
+                    $remaining = ($deadline - (Get-Date)).TotalMilliseconds
+                    if ($remaining -le 0) { break }
+                    Start-Sleep -Milliseconds ([int][Math]::Min(2000, [Math]::Ceiling($remaining)))
+                } while ((Get-Date) -lt $deadline)
+                if ($created) { Write-Log "Cuenta creada en el perfil '$ProfileName'." 'OK' }
+                else { Write-Log 'Outlook no creo la cuenta a tiempo. Si hace falta el asistente, reabre Outlook y pega el correo.' 'WARN' }
+            }
+        } catch {
+            Write-Log "No se pudo completar el inicio de Outlook: $($_.Exception.Message)" 'ERROR'
+        } finally {
+            if ($temporaryZero) {
+                try {
+                    $settings = Get-ItemProperty -LiteralPath $adKey -ErrorAction Stop
+                    if ($settings.PSObject.Properties['ZeroConfigExchange']) {
+                        Remove-ItemProperty -LiteralPath $adKey -Name ZeroConfigExchange -Force -ErrorAction Stop
+                    }
+                    Write-Log 'ZeroConfigExchange temporal retirado.' 'OK'
+                } catch {
+                    Write-Log "No se pudo retirar ZeroConfigExchange temporal: $($_.Exception.Message)" 'ERROR'
+                }
+            }
         }
     }
 }
