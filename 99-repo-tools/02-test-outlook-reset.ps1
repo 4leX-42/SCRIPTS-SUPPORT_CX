@@ -7,7 +7,7 @@
 
 .DESCRIPTION
     NO toca la configuracion real de Outlook. Crea un arbol de registro
-    de usar y tirar (HKCU:\Software\_OutlookCleanupTest) y una carpeta
+    de usar y tirar bajo HKCU:\Software\CodexTest y una carpeta
     temporal con perfiles, XML de Autodiscover y archivos .pst/.ost FALSOS,
     ejecuta la MISMA logica de borrado/backup que el script real contra ese
     sandbox, y comprueba con aserciones que:
@@ -16,7 +16,9 @@
       - Se borran los XML de Autodiscover.
       - Se CONSERVAN los .pst y .ost (y otros datos).
       - Se crean copias .reg de backup antes de borrar.
-      - Las cuentas se leen bien de los perfiles (funciones reales del script).
+      - Ambos resets leen el correo del perfil predeterminado.
+      - El reset completo selecciona correo explicito, perfil, Office o UPN
+        y conserva el valor capturado despues del borrado del perfil.
     Al terminar elimina TODO el sandbox (registro + carpeta).
 
     Simula Windows 11 + Outlook Classic (Office 16.0).
@@ -30,6 +32,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $script:fail = 0
 $script:pass = 0
+$script:backupNumber = 0
 
 function Assert {
     param([string]$Name, [bool]$Condition)
@@ -38,17 +41,23 @@ function Assert {
 }
 
 # --- Helpers COPIADOS del script real (misma logica) -----------------------
-$TestRoot   = 'HKCU:\Software\_OutlookCleanupTest'
-$sandbox    = Join-Path $env:TEMP ('_OutlookTest_{0}' -f (Get-Date -Format 'HHmmssfff'))
+$testParent = 'HKCU:\Software\CodexTest'
+$testId = 'OutlookReset_' + [guid]::NewGuid().ToString('N')
+$TestRoot = Join-Path $testParent $testId
+$sandbox = Join-Path $env:TEMP $testId
+$parentExisted = Test-Path -LiteralPath $testParent
 $backupDir  = Join-Path $sandbox 'registry-backup'
 
 function Backup-RegKey {
     param([string]$Path)
     if (-not (Test-Path $Path)) { return }
     $regPath = $Path.Replace(':', '')
-    $safe    = ($Path -replace '[:\\]', '_')
-    $out     = Join-Path $backupDir "$safe.reg"
+    $script:backupNumber++
+    $out = Join-Path $backupDir "backup-$script:backupNumber.reg"
     & reg.exe export "$regPath" "$out" /y *> $null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $out -PathType Leaf)) {
+        throw 'No se pudo exportar la clave del sandbox.'
+    }
 }
 function Remove-RegKey {
     param([string]$Path)
@@ -80,7 +89,7 @@ try {
     $leg = "$TestRoot\WinMsgSubsys\Profiles"     # equivalente a la ruta heredada
 
     & reg.exe add ($o16.Replace(':','') + '\Profiles\Outlook\9375CFF0413111d3B88A00104B2A6676') /f *> $null
-    & reg.exe add ($o16.Replace(':','') + '\AutoDiscover') /v 'user@es.andersen.com' /d 'cache' /f *> $null
+    & reg.exe add ($o16.Replace(':','') + '\AutoDiscover') /v 'user@example.test' /d 'cache' /f *> $null
     & reg.exe add  $o16.Replace(':','') /v 'DefaultProfile' /t REG_SZ /d 'Outlook' /f *> $null
     & reg.exe add ($o8.Replace(':','')) /v 'Dummy' /d 'x' /f *> $null
     & reg.exe add  $leg.Replace(':','') /v 'p' /d 'x' /f *> $null
@@ -90,7 +99,7 @@ try {
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
     Set-Content (Join-Path $dataDir '1A2B3C4DAutodiscover.xml') 'x'   # debe borrarse
     Set-Content (Join-Path $dataDir 'autodiscover.xml')         'x'   # debe borrarse
-    Set-Content (Join-Path $dataDir 'alejandro.andreu.ost')     'data' # CONSERVAR
+    Set-Content (Join-Path $dataDir 'fixture.ost')     'data' # CONSERVAR
     Set-Content (Join-Path $dataDir 'archivo-local.pst')        'data' # CONSERVAR
     Set-Content (Join-Path $dataDir 'extend.dat')               'data' # CONSERVAR (no match)
 
@@ -121,15 +130,32 @@ try {
     New-Item -Path $exAcc -Force | Out-Null
     New-Item -Path $imAcc -Force | Out-Null
     $bin = { param($s) [Text.Encoding]::Unicode.GetBytes($s + [char]0) }
-    New-ItemProperty -Path $exAcc -Name 'Account Name' -Value (& $bin 'User@es.andersen.com') -PropertyType Binary | Out-Null
+    New-ItemProperty -Path $exAcc -Name 'Account Name' -Value (& $bin 'User@example.test') -PropertyType Binary | Out-Null
     New-ItemProperty -Path $exAcc -Name 'clsid' -Value '{ED475418-B0D6-11D2-8C3B-00104B2A6676}' -PropertyType String | Out-Null
     New-ItemProperty -Path $imAcc -Name 'Account Name' -Value (& $bin 'Correo personal') -PropertyType Binary | Out-Null
-    New-ItemProperty -Path $imAcc -Name 'Email' -Value (& $bin 'otro@gmail.com') -PropertyType Binary | Out-Null
+    New-ItemProperty -Path $imAcc -Name 'Email' -Value (& $bin 'other@example.test') -PropertyType Binary | Out-Null
 
     $acc = @(Get-OutlookAccounts -Roots $officeRoots)
     Assert 'Cuentas: detecta 2 cuentas'                ($acc.Count -eq 2)
-    Assert 'Cuentas: principal = Exchange por defecto' ($acc[0].Email -eq 'user@es.andersen.com' -and $acc[0].Default)
-    Assert 'Cuentas: IMAP leida de Email, no del nombre' ($acc[1].Email -eq 'otro@gmail.com')
+    Assert 'Cuentas: principal = Exchange por defecto' ($acc[0].Email -eq 'user@example.test' -and $acc[0].Default)
+    Assert 'Cuentas: IMAP leida de Email, no del nombre' ($acc[1].Email -eq 'other@example.test')
+
+    # Cargar solo las funciones de lectura del reset completo.
+    $full = Join-Path (Split-Path $PSScriptRoot -Parent) '02-outlook\02-full-outlook-reset.ps1'
+    $fullAst = [Management.Automation.Language.Parser]::ParseFile($full, [ref]$null, [ref]$null)
+    foreach ($fn in $fullAst.FindAll({
+        param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $n.Name -in 'ConvertFrom-RegText', 'Get-OutlookAccounts', 'Get-OutlookRoots', 'Get-OutlookAccountSelection'
+    }, $false)) {
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $fullRoots = @(Get-OutlookRoots -OfficeBase "$TestRoot\Office")
+    Assert 'Reset completo: version 16.0 antes de 8.0' ($fullRoots.Count -eq 2 -and $fullRoots[0] -eq $o16)
+    $captured = Get-OutlookAccountSelection -Roots $fullRoots -OfficeBase "$TestRoot\Office" -Version '16.0' -WindowsUpn 'windows@example.test'
+    Assert 'Reset completo: perfil predeterminado antes que el UPN' ($captured.Email -eq 'user@example.test' -and $captured.Source -eq "perfil 'Outlook'")
+    $explicit = Get-OutlookAccountSelection -Roots $fullRoots -OfficeBase "$TestRoot\Office" -Version '16.0' -Email 'Explicit@Example.Test'
+    Assert 'Reset completo: -Email tiene prioridad' ($explicit.Email -eq 'explicit@example.test' -and $explicit.Source -eq 'parametro -Email')
 
     # --- 3. Ejecutar la logica de borrado ----------------------------------
     $r8profiles = 'skip'
@@ -145,6 +171,18 @@ try {
     Get-ChildItem -Path $dataDir -Filter '*autodiscover*.xml' -File |
         ForEach-Object { Remove-Item $_.FullName -Force }
 
+    Assert 'Reset completo: el correo capturado sobrevive al borrado' ($captured.Email -eq 'user@example.test')
+    $identity = "$TestRoot\Office\16.0\Common\Identity\Identities\fixture"
+    New-Item -Path $identity -Force | Out-Null
+    New-ItemProperty -LiteralPath $identity -Name EmailAddress -Value 'Office@Example.Test' -PropertyType String | Out-Null
+    $officeAccount = Get-OutlookAccountSelection -Roots $fullRoots -OfficeBase "$TestRoot\Office" -Version '16.0' -WindowsUpn 'windows@example.test'
+    Assert 'Reset completo: identidad de Office antes que el UPN' ($officeAccount.Email -eq 'office@example.test')
+    Remove-Item -LiteralPath $identity -ErrorAction Stop
+    $windowsAccount = Get-OutlookAccountSelection -Roots $fullRoots -OfficeBase "$TestRoot\Office" -Version '16.0' -WindowsUpn 'Windows@Example.Test'
+    Assert 'Reset completo: UPN como ultimo recurso' ($windowsAccount.Email -eq 'windows@example.test')
+    $empty = Get-OutlookAccountSelection -Roots $fullRoots -OfficeBase "$TestRoot\Office" -Version '16.0'
+    Assert 'Reset completo: perfil vacio si no hay cuenta' ($empty.Email -eq '')
+
     # --- 4. ASERCIONES de resultado ----------------------------------------
     Write-Host ''
     Write-Host 'Resultados:' -ForegroundColor Cyan
@@ -158,7 +196,7 @@ try {
     Assert 'Borrado: XML autodiscover (hash) fuera'  (-not (Test-Path (Join-Path $dataDir '1A2B3C4DAutodiscover.xml')))
     Assert 'Borrado: autodiscover.xml fuera'         (-not (Test-Path (Join-Path $dataDir 'autodiscover.xml')))
 
-    Assert 'CONSERVADO: .ost intacto'                (Test-Path (Join-Path $dataDir 'alejandro.andreu.ost'))
+    Assert 'CONSERVADO: .ost intacto'                (Test-Path (Join-Path $dataDir 'fixture.ost'))
     Assert 'CONSERVADO: .pst intacto'                (Test-Path (Join-Path $dataDir 'archivo-local.pst'))
     Assert 'CONSERVADO: .dat intacto'                (Test-Path (Join-Path $dataDir 'extend.dat'))
 
@@ -167,8 +205,13 @@ try {
 }
 finally {
     # --- 5. Limpieza TOTAL del sandbox -------------------------------------
-    if (Test-Path $TestRoot) { Remove-Item $TestRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $sandbox)  { Remove-Item $sandbox  -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $TestRoot) { Remove-Item -LiteralPath $TestRoot -Recurse -Force -ErrorAction Stop }
+    if (-not $parentExisted -and (Test-Path -LiteralPath $testParent) -and
+        -not (Get-ChildItem -LiteralPath $testParent -ErrorAction Stop) -and
+        -not ((Get-Item -LiteralPath $testParent -ErrorAction Stop).Property)) {
+        Remove-Item -LiteralPath $testParent -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath $sandbox) { Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction Stop }
     Write-Host ''
     Write-Host 'Sandbox eliminado (registro + carpeta).' -ForegroundColor DarkGray
 }
