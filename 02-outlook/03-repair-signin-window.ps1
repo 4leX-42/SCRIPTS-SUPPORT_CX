@@ -2,8 +2,8 @@
 
 <#
 .SYNOPSIS
-    [ES] Repara la ventana de inicio de sesion de Microsoft 365 que se queda en blanco o en "Un momento..." al agregar la cuenta en Outlook; con -BorrarCuentasWam quita las cuentas de trabajo guardadas en Windows que ofrecen Teams y Office.
-    [EN] Repairs the Microsoft 365 sign-in window that stays blank or stuck on "One moment..." when adding the account in Outlook; with -BorrarCuentasWam removes the work accounts stored in Windows that Teams and Office offer.
+    [ES] Repara la ventana de inicio de sesion de Microsoft 365 que se queda en blanco o en "Un momento..." al agregar la cuenta en Outlook; con -BorrarCuentasWam quita las cuentas de trabajo guardadas en Windows que ofrecen Teams y Office. La reparacion borra OneAuth del usuario objetivo.
+    [EN] Repairs the Microsoft 365 sign-in window that stays blank or stuck on "One moment..." when adding the account in Outlook; with -BorrarCuentasWam removes the work accounts stored in Windows that Teams and Office offer. Repair deletes the target user's OneAuth cache.
 .DESCRIPTION
     La ventana de login de la organizacion no la dibuja Outlook: la abre el broker de
     cuentas de Windows (WAM, paquete Microsoft.AAD.BrokerPlugin). Si ese paquete esta
@@ -24,14 +24,13 @@
         procesos WebView2, con su firmante (mismo patron que 10-file-picker).
 
     Fase 2 - Reparacion (salvo -SoloDiagnostico):
-      1. Cierra, solo en la sesion del usuario, Outlook y el broker. Con -BorrarCuentasWam
-         cierra tambien todo lo que usa esas cuentas: Outlook nuevo, Teams, OneDrive y las
-         apps de Office (sin guardar: la confirmacion dice cuales estan abiertas).
+      1. Cierra, solo en la sesion del usuario, el broker y las apps que usan OneAuth:
+         Outlook, Teams, OneDrive y las apps de Office (sin guardar).
       2. Quita DisableAADWAM, DisableADALatopWAMOverride y DisableMSAWAM (backup .reg).
       3. Renombra la cache web del broker (INetCache, INetCookies) a .bak: no cierra sesion.
-      4. Con -BorrarCuentasWam: renombra a .bak las cuentas de WAM, la cache de TokenBroker,
-         OneAuth e IdentityCache, y despues lanza dsregcmd /CleanupAccounts, que borra las
-         cuentas WAM que quedan fuera de esas carpetas.
+      4. Elimina por completo OneAuth del usuario objetivo. Se regenera al iniciar sesion.
+         Con -BorrarCuentasWam, tambien renombra a .bak las cuentas de WAM y las caches de
+         TokenBroker e IdentityCache. Luego ejecuta dsregcmd /CleanupAccounts.
       5. Re-registra los tres paquetes (procedimiento oficial de Microsoft).
       6. Verifica: paquetes en Ok y, con -BorrarCuentasWam, que cuentas siguen en Windows.
          Si queda una cuenta registrada de otra organizacion, abre "Acceso a trabajo o
@@ -53,7 +52,7 @@
     Quita las cuentas de trabajo guardadas en Windows: las que salen en "Elija una cuenta
     para continuar" de Teams y en el selector de Office. Cierra antes Outlook (clasico y
     nuevo), Teams, OneDrive y las apps de Office del usuario, renombra a .bak las caches de
-    cuentas (WAM, TokenBroker, OneAuth, IdentityCache) y lanza dsregcmd /CleanupAccounts.
+    cuentas (WAM, TokenBroker, IdentityCache) y lanza dsregcmd /CleanupAccounts.
     Cierra la sesion de Office, Teams y OneDrive: habra que volver a iniciar sesion en todo.
     No quita las cuentas registradas de otra organizacion: las detecta y abre la pagina
     de Configuracion donde se desconectan.
@@ -82,6 +81,10 @@
     .\03-repair-signin-window.ps1 -BorrarCuentasWam -DryRun
     .\03-repair-signin-window.ps1 -BorrarCuentasWam
 
+.PARAMETER TargetUser
+    Usuario de Windows que recibe la fase de perfil (DOMINIO\usuario o usuario).
+    Si se omite, detecta la sesion interactiva.
+
 .NOTES
     Contexto: admin
     Vale PowerShell como administrador desde la sesion del usuario afectado, o una consola
@@ -99,7 +102,8 @@ param(
     [switch]$DryRun,
     [switch]$Force,
     [switch]$FaseUsuario,
-    [string]$DirTrabajo
+    [string]$DirTrabajo,
+    [string]$TargetUser
 )
 
 $ErrorActionPreference = 'Continue'
@@ -117,6 +121,171 @@ function Write-Log {
     Add-Content -Path $logFile -Value $line -Encoding UTF8
     if ($Level -in 'WARN', 'ERROR') { [void]$avisos.Add($Message) }
 }
+
+# --- BEGIN OneAuth helper v1 ---
+function Get-TargetUserProfile {
+    param([string]$TargetUser)
+
+    $currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $currentSid = $currentIdentity.User.Value
+    $currentSession = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+    $explorers = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    $candidates = @(
+        foreach ($explorer in $explorers) {
+            try {
+                $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwner -ErrorAction Stop
+                $ownerSid = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid -ErrorAction Stop
+                if ($owner.ReturnValue -eq 0 -and $ownerSid.ReturnValue -eq 0 -and $owner.User -and $ownerSid.Sid) {
+                    [pscustomobject]@{
+                        UserName  = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { $owner.User }
+                        Sid       = $ownerSid.Sid
+                        SessionId = [int]$explorer.SessionId
+                    }
+                }
+            } catch { }
+        }
+    )
+    $candidates = @($candidates | Sort-Object Sid, SessionId -Unique)
+    $sessions = ($candidates | ForEach-Object { "$($_.UserName) (sesion $($_.SessionId))" }) -join ', '
+    if (-not $sessions) { $sessions = 'ninguna con propietario identificado' }
+
+    $matchesInScope = $candidates
+    if ($TargetUser) {
+        $matchesInScope = @($candidates | Where-Object {
+            $_.UserName -eq $TargetUser -or ($_.UserName -split '\\')[-1] -eq $TargetUser
+        })
+        if ($matchesInScope.Count -eq 0 -and $candidates.Count -gt 0) {
+            throw "OneAuth: -TargetUser '$TargetUser' no tiene una sesion detectada. Sesiones: $sessions."
+        }
+        if (@($matchesInScope | Select-Object -ExpandProperty Sid -Unique).Count -gt 1) {
+            throw "OneAuth: indica -TargetUser con DOMINIO\usuario. Sesiones: $sessions."
+        }
+    }
+
+    $selected = $null
+    $here = @($matchesInScope | Where-Object { $_.SessionId -eq $currentSession })
+    if ($here.Count -eq 1) {
+        $selected = $here[0]
+    } elseif ($matchesInScope.Count -eq 1) {
+        $selected = $matchesInScope[0]
+    } elseif (-not $TargetUser -or $candidates.Count -eq 0) {
+        try {
+            $consoleName = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
+            if ($consoleName -and (-not $TargetUser -or $consoleName -eq $TargetUser -or
+                    ($consoleName -split '\\')[-1] -eq $TargetUser)) {
+                $consoleSid = ([Security.Principal.NTAccount]$consoleName).Translate(
+                    [Security.Principal.SecurityIdentifier]).Value
+                $consoleSessions = @($candidates | Where-Object { $_.Sid -eq $consoleSid })
+                if ($consoleSessions.Count -eq 1) {
+                    $selected = $consoleSessions[0]
+                } elseif ($candidates.Count -eq 0) {
+                    $selected = [pscustomobject]@{
+                        UserName  = $consoleName
+                        Sid       = $consoleSid
+                        SessionId = if ($consoleSid -eq $currentSid) { $currentSession } else { $null }
+                    }
+                }
+            }
+        } catch { }
+    }
+
+    if (-not $selected -and $matchesInScope.Count -gt 1) {
+        throw "OneAuth: no se pudo elegir una sesion. Indica -TargetUser y ejecuta desde su sesion si hay varias para la misma cuenta. Sesiones: $sessions."
+    }
+    if (-not $selected -and $TargetUser -and $currentIdentity.Name -ne $TargetUser -and
+            ($currentIdentity.Name -split '\\')[-1] -ne $TargetUser) {
+        throw "OneAuth: no se pudo resolver -TargetUser '$TargetUser'. Sesiones: $sessions."
+    }
+
+    if ($selected) {
+        $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($selected.Sid)"
+        $profileEntry = Get-ItemProperty -LiteralPath $key -Name ProfileImagePath -ErrorAction SilentlyContinue
+        if ($profileEntry -and $profileEntry.ProfileImagePath) {
+            $profilePath = [Environment]::ExpandEnvironmentVariables($profileEntry.ProfileImagePath)
+            return [pscustomobject]@{
+                UserName      = $selected.UserName
+                Sid           = $selected.Sid
+                ProfilePath   = $profilePath
+                LocalAppData  = Join-Path $profilePath 'AppData\Local'
+                SessionId     = $selected.SessionId
+                SameAsCurrent = $selected.Sid -eq $currentSid
+            }
+        }
+        if ($selected.Sid -ne $currentSid) {
+            throw "OneAuth: no se encontro ProfileImagePath para $($selected.UserName) ($($selected.Sid))."
+        }
+    }
+
+    [pscustomobject]@{
+        UserName      = $currentIdentity.Name
+        Sid           = $currentSid
+        ProfilePath   = $env:USERPROFILE
+        LocalAppData  = $env:LOCALAPPDATA
+        SessionId     = if ($selected) { $selected.SessionId } else { $currentSession }
+        SameAsCurrent = $true
+    }
+}
+
+function Remove-OneAuthCache {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]$Target,
+        [switch]$DryRun,
+        [switch]$SkipProcessStop,
+        [switch]$KeepOutlook,
+        [scriptblock]$LogMessage = { param($message, $level) Write-Host "[$level] $message" }
+    )
+
+    try {
+        $cachePath = Join-Path $Target.LocalAppData 'Microsoft\OneAuth' -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $cachePath -ErrorAction Stop)) {
+            & $LogMessage "OneAuth not present: $cachePath" 'INFO'
+            return
+        }
+        if ($DryRun -or $WhatIfPreference) {
+            & $LogMessage "[SIMULACION] OneAuth: borraria $cachePath" 'INFO'
+            return
+        }
+        if (-not $PSCmdlet.ShouldProcess($cachePath, 'Cerrar aplicaciones de la sesion y borrar OneAuth')) { return }
+
+        if (-not $SkipProcessStop) {
+            if ($null -eq $Target.SessionId) {
+                & $LogMessage 'OneAuth: no se pudo identificar la sesion para cerrar aplicaciones.' 'WARN'
+            } else {
+                $processNames = @('olk', 'OUTLOOK', 'ms-teams', 'msteams', 'Teams', 'WINWORD',
+                    'EXCEL', 'POWERPNT', 'ONENOTE', 'MSACCESS', 'MSPUB', 'lync', 'OneDrive')
+                if ($KeepOutlook) { $processNames = @($processNames | Where-Object { $_ -notin 'OUTLOOK', 'olk' }) }
+                $lockers = Get-Process -Name $processNames -ErrorAction SilentlyContinue |
+                    Where-Object { $_.SessionId -eq $Target.SessionId }
+                foreach ($locker in $lockers) {
+                    try {
+                        Stop-Process -InputObject $locker -Force -Confirm:$false -ErrorAction Stop
+                    } catch {
+                        & $LogMessage "OneAuth: no se pudo cerrar el proceso $($locker.Id): $($_.Exception.Message)" 'WARN'
+                    }
+                }
+            }
+        }
+
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $reason = 'la carpeta sigue presente'
+            try {
+                Remove-Item -LiteralPath $cachePath -Recurse -Force -Confirm:$false -ErrorAction Stop
+            } catch {
+                $reason = $_.Exception.Message
+            }
+            if (-not (Test-Path -LiteralPath $cachePath -ErrorAction Stop)) {
+                & $LogMessage "OneAuth OK: $cachePath" 'OK'
+                return
+            }
+            if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+        }
+        & $LogMessage "OneAuth FAIL: $cachePath ($reason)" 'WARN'
+    } catch {
+        & $LogMessage "OneAuth FAIL: $($_.Exception.Message)" 'WARN'
+    }
+}
+# --- END OneAuth helper v1 ---
 
 function Write-Section([string]$t) { Write-Host ''; Write-Host "=== $t ===" -ForegroundColor Cyan; Add-Content -Path $logFile -Value "=== $t ===" -Encoding UTF8 }
 
@@ -142,12 +311,10 @@ $identity   = 'HKCU:\Software\Microsoft\Office\16.0\Common\Identity'
 $valoresWam = @('DisableAADWAM', 'DisableADALatopWAMOverride', 'DisableMSAWAM')
 $endpoints  = @('login.microsoftonline.com', 'aadcdn.msftauth.net', 'aadcdn.msauth.net', 'logincdn.msftauth.net', 'login.live.com')
 
-# Que se cierra antes de reparar. La reparacion base solo toca el broker y Outlook; borrar
-# las cuentas afecta a todo lo que inicia sesion con ellas, y con la app abierta los
-# ficheros estan en uso y la app vuelve a escribir la cuenta al cerrarse.
-$appsBase    = @('OUTLOOK', 'Microsoft.AAD.BrokerPlugin')
-$appsCuentas = @('olk', 'ms-teams', 'Teams', 'OneDrive', 'WINWORD', 'EXCEL', 'POWERPNT', 'ONENOTE', 'MSACCESS', 'MSPUB', 'VISIO', 'WINPROJ', 'lync')
-$cierre      = if ($BorrarCuentasWam) { $appsBase + $appsCuentas } else { $appsBase }
+# La confirmacion incluye las aplicaciones que pueden mantener OneAuth abierto.
+$appsBase    = @('OUTLOOK', 'Microsoft.AAD.BrokerPlugin', 'olk', 'ms-teams', 'msteams', 'Teams',
+    'OneDrive', 'WINWORD', 'EXCEL', 'POWERPNT', 'ONENOTE', 'MSACCESS', 'MSPUB', 'lync')
+$cierre      = if ($BorrarCuentasWam) { $appsBase + @('VISIO', 'WINPROJ') } else { $appsBase }
 $script:wpjAjena = $null
 
 function Get-AppsAbiertas([int]$SesionId) {
@@ -230,7 +397,7 @@ function Invoke-DiagUsuario {
 
 function Invoke-ReparaUsuario {
     Write-Section 'Cerrar procesos'
-    $abiertas = Get-AppsAbiertas (Get-Process -Id $PID).SessionId
+    $abiertas = if ($null -ne $oneAuthTarget.SessionId) { Get-AppsAbiertas $oneAuthTarget.SessionId }
     if (-not $abiertas.Count) { Write-Log "Nada abierto de: $($cierre -join ', ')" 'SKIP' }
     foreach ($g in ($abiertas | Group-Object ProcessName)) {
         $pr = $g.Group
@@ -249,12 +416,14 @@ function Invoke-ReparaUsuario {
     Write-Section 'Cache web del broker'
     foreach ($sub in @('AC\INetCache', 'AC\INetCookies')) { Rename-Respaldo (Join-Path $brokerData $sub) }
 
+    Write-Section 'OneAuth'
+    Remove-OneAuthCache -Target $oneAuthTarget -DryRun:$DryRun -LogMessage { param($message, $level); Write-Log $message $level }
+
     if ($BorrarCuentasWam) {
-        Write-Section 'Cuentas guardadas (WAM, TokenBroker, OneAuth, IdentityCache)'
+        Write-Section 'Cuentas guardadas (WAM, TokenBroker, IdentityCache)'
         # Primero el respaldo renombrando; CleanupAccounts borra lo que WAM guarde fuera.
         Rename-Respaldo (Join-Path $brokerData 'AC\TokenBroker\Accounts')
         Rename-Respaldo (Join-Path $env:LOCALAPPDATA 'Microsoft\TokenBroker\Cache')
-        Rename-Respaldo (Join-Path $env:LOCALAPPDATA 'Microsoft\OneAuth')
         Rename-Respaldo (Join-Path $env:LOCALAPPDATA 'Microsoft\IdentityCache')
         if (@(& dsregcmd.exe /? 2>$null) -match '/CleanupAccounts') {
             Invoke-Paso 'dsregcmd /CleanupAccounts' {
@@ -384,7 +553,10 @@ function Confirm-Reparacion {
     if ($Force -or $DryRun -or $SoloDiagnostico) { return $true }
     Write-Host ''
     Write-Host 'Se reparara el broker de inicio de sesion de Windows.' -ForegroundColor Yellow
-    $abiertas = @(Get-AppsAbiertas $script:sesionId | Where-Object { $_.ProcessName -ne 'Microsoft.AAD.BrokerPlugin' })
+    Write-Host 'Se borrara OneAuth. Office, Teams y OneDrive pueden pedir iniciar sesion.' -ForegroundColor Yellow
+    $abiertas = @(if ($null -ne $oneAuthTarget.SessionId) {
+        Get-AppsAbiertas $oneAuthTarget.SessionId | Where-Object { $_.ProcessName -ne 'Microsoft.AAD.BrokerPlugin' }
+    })
     if ($abiertas.Count) {
         $nombres = ($abiertas | Group-Object ProcessName | ForEach-Object { $_.Name }) -join ', '
         Write-Host "Se cerraran SIN GUARDAR: $nombres" -ForegroundColor Yellow
@@ -420,7 +592,15 @@ function Show-SiguientePaso {
 if ($FaseUsuario) {
     Write-Section "Perfil de $env:USERDOMAIN\$env:USERNAME"
     Invoke-DiagUsuario
-    if (-not $SoloDiagnostico) { Invoke-ReparaUsuario }
+    if (-not $SoloDiagnostico) {
+        try {
+            $oneAuthTarget = Get-TargetUserProfile -TargetUser ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+        } catch {
+            Write-Log $_.Exception.Message 'ERROR'
+            exit 1
+        }
+        Invoke-ReparaUsuario
+    }
     exit 0
 }
 
@@ -430,18 +610,14 @@ if ($FaseUsuario) {
 Write-Section 'Contexto'
 $identidad = [Security.Principal.WindowsIdentity]::GetCurrent()
 $esAdmin   = ([Security.Principal.WindowsPrincipal]$identidad).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$sesion    = $null
-$sesionSid = $null
-$script:sesionId = (Get-Process -Id $PID).SessionId
 try {
-    $exp = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop) | Select-Object -First 1
-    if ($exp) {
-        $script:sesionId = [int]$exp.SessionId
-        $o = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction Stop
-        if ($o.User) { $sesion = "$($o.Domain)\$($o.User)" }
-        $sesionSid = (Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction Stop).Sid
-    }
-} catch { }
+    $oneAuthTarget = Get-TargetUserProfile -TargetUser $TargetUser
+} catch {
+    Write-Log $_.Exception.Message 'ERROR'
+    exit 1
+}
+$sesion = $oneAuthTarget.UserName
+$sesionSid = $oneAuthTarget.Sid
 Write-Log "Ejecuta : $($identidad.Name) [$($identidad.User.Value)]  (elevado: $esAdmin)"
 Write-Log "Sesion  : $(if ($sesion) { "$sesion [$sesionSid]" } else { 'no detectada' })"
 Write-Log "Windows : $([Environment]::OSVersion.Version)"
@@ -449,7 +625,6 @@ Write-Log "Windows : $([Environment]::OSVersion.Version)"
 # Se compara por SID, no por nombre: las consolas de herramientas remotas corren como SYSTEM
 # o como cuentas de servicio propias, y el nombre que exponen no es fiable.
 $otraCuenta = $sesionSid -and $sesionSid -ne $identidad.User.Value
-if (-not $otraCuenta) { $script:sesionId = (Get-Process -Id $PID).SessionId }
 
 # ---------------------------------------------------------------------------
 # Modo remoto (consola de otra cuenta, p. ej. SYSTEM): equipo aqui, perfil en tarea del usuario
@@ -462,6 +637,10 @@ if ($otraCuenta) {
     Write-Log "Consola de otra cuenta: la parte de perfil se ejecutara como tarea en la sesion de $sesion." 'INFO'
 
     Invoke-DiagEquipo
+    if ($DryRun) {
+        Write-Log "Se lanzaria la fase de perfil como $sesion. La simulacion remota no registra tareas ni ejecuta esa fase." 'DRY'
+        exit 0
+    }
     if (-not (Confirm-Reparacion)) { exit 0 }
 
     # Carpeta que pueden leer y escribir SYSTEM y el usuario: el log vuelve por aqui.
@@ -474,7 +653,6 @@ if ($otraCuenta) {
     $argumentos = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$copia`" -FaseUsuario -Force -DirTrabajo `"$trabajo`""
     if ($SoloDiagnostico)  { $argumentos += ' -SoloDiagnostico' }
     if ($BorrarCuentasWam) { $argumentos += ' -BorrarCuentasWam' }
-    if ($DryRun)           { $argumentos += ' -DryRun' }
 
     $tarea = "SigninWindowRepair_$stamp"
     try {
@@ -514,12 +692,9 @@ if ($otraCuenta) {
 # ---------------------------------------------------------------------------
 # Modo consola del usuario
 # ---------------------------------------------------------------------------
-if (-not $sesionSid) {
-    if ($identidad.IsSystem -or $identidad.User.Value -match '^S-1-5-(18|19|20|80-)') {
-        Write-Log 'No hay ningun usuario con sesion abierta: la parte de perfil necesita que este conectado.' 'ERROR'
-        exit 1
-    }
-    Write-Log 'No se detecta la sesion del usuario: se asume que esta consola es la suya.' 'WARN'
+if ($identidad.IsSystem -or $identidad.User.Value -match '^S-1-5-(18|19|20|80-)') {
+    Write-Log 'No hay ningun usuario con sesion abierta: la parte de perfil necesita que este conectado.' 'ERROR'
+    exit 1
 }
 if (-not $esAdmin -and -not $SoloDiagnostico) { Write-Log 'Sin elevar: se omitira el reinicio de servicios.' 'WARN' }
 

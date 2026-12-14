@@ -1,4 +1,4 @@
-# SCRIPTS-SUPPORT_CX
+﻿# SCRIPTS-SUPPORT_CX
 
 Endpoint remediation on the user's machine. Self-contained, no dependencies. PowerShell 5.1 and 7, Windows 10 and 11.
 
@@ -78,34 +78,34 @@ Version, licence, identities, profiles, .ost and .pst, add-ins and disabled item
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Clear cached work accounts</b></summary>
 
-Clears cached work accounts. Removes them all except the ones you choose to keep.<br>[`01-clear-cached-accounts`](01-identity-cache/01-clear-cached-accounts.ps1)
+Clears cached work accounts. Removes them all except the ones you choose to keep. Global cleanup deletes the target user's OneAuth cache.<br>[`01-clear-cached-accounts`](01-identity-cache/01-clear-cached-accounts.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-clear-cached-accounts.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/01-identity-cache/01-clear-cached-accounts.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-Excluir` `-Quitar` `-NoCerrarApps` `-Detalle` `-DryRun` `-Force`</sub>
+<sub>Parameters: `-Excluir` `-Quitar` `-NoCerrarApps` `-Detalle` `-DryRun` `-Force` `-TargetUser`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Stale tenant account that keeps coming back</b></summary>
 
-Removes the account left over from an old tenant. Auto-detects the UPN and the tenant.<br>[`02-reset-stale-tenant-v2.1`](01-identity-cache/02-reset-stale-tenant-v2.1.ps1)
+Removes the account left over from an old tenant. Auto-detects the UPN and the tenant. Deletes the target user's OneAuth cache.<br>[`02-reset-stale-tenant-v2.1`](01-identity-cache/02-reset-stale-tenant-v2.1.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-reset-stale-tenant-v2.1.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/01-identity-cache/02-reset-stale-tenant-v2.1.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-Upn` `-TenantOrigen` `-TenantEsperado` `-RutaRespaldo` `-SoloDetectar` `-NoInteractivo` `-DryRun` `-NoCerrarApps` `-BorrarCookiesEdge` `-QuitarWorkplaceJoin` `-IgnorarPerfil` `-Force`</sub>
+<sub>Parameters: `-Upn` `-TenantOrigen` `-TenantEsperado` `-RutaRespaldo` `-SoloDetectar` `-NoInteractivo` `-DryRun` `-NoCerrarApps` `-BorrarCookiesEdge` `-QuitarWorkplaceJoin` `-IgnorarPerfil` `-Force` `-TargetUser`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Repair M365 credential cache</b></summary>
 
-Repairs the Microsoft 365 credential cache in tiers, and can roll the changes back.<br>[`03-repair-credential-cache-with-restore`](01-identity-cache/03-repair-credential-cache-with-restore.ps1)
+Repairs the Microsoft 365 credential cache in tiers, and can roll the changes back. Backs up and removes the target user's OneAuth cache.<br>[`03-repair-credential-cache-with-restore`](01-identity-cache/03-repair-credential-cache-with-restore.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\03-repair-credential-cache-with-restore.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/01-identity-cache/03-repair-credential-cache-with-restore.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-Mode` `-Accounts` `-Tiers` `-BackupRoot` `-RestoreFrom` `-CloseApps` `-DryRun` `-Force`</sub>
+<sub>Parameters: `-Mode` `-Accounts` `-Tiers` `-BackupRoot` `-RestoreFrom` `-CloseApps` `-DryRun` `-Force` `-TargetUser`</sub>
 
 </details>
 
@@ -113,45 +113,45 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Rebuild the Outlook profile</b></summary>
 
-Rebuilds the classic Outlook profile keeping .pst and .ost files and recreates it with the same account.<br>[`01-reset-outlook-profile`](02-outlook/01-reset-outlook-profile.ps1)
+Rebuilds the classic Outlook profile keeping .pst and .ost files and recreates it with the same account. Deletes the target user's OneAuth cache.<br>[`01-reset-outlook-profile`](02-outlook/01-reset-outlook-profile.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-reset-outlook-profile.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/02-outlook/01-reset-outlook-profile.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-FullReset` `-ClearAutoComplete` `-Email` `-ProfileName` `-NoRecreate` `-WaitSeconds` `-Force` `-WhatIf`</sub>
+<sub>Parameters: `-FullReset` `-ClearAutoComplete` `-Email` `-ProfileName` `-NoRecreate` `-WaitSeconds` `-Force` `-TargetUser` `-WhatIf`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Full Outlook reset</b></summary>
 
-Aggressive Outlook reset: profile, OST files and autocomplete cache.<br>[`02-full-outlook-reset`](02-outlook/02-full-outlook-reset.ps1)
+Resets classic Outlook, deletes OneAuth and recreates the profile with the detected account.<br>[`02-full-outlook-reset`](02-outlook/02-full-outlook-reset.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-full-outlook-reset.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/02-outlook/02-full-outlook-reset.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-SkipProfileReset` `-SkipOST` `-SkipRoamCache` `-DeleteWholeLocalOutlookFolder` `-WhatIf`</sub>
+<sub>Parameters: `-SkipProfileReset` `-SkipOST` `-SkipRoamCache` `-DeleteWholeLocalOutlookFolder` `-TargetUser` `-Email` `-ProfileName` `-WaitSeconds` `-NoRecreate` `-WhatIf`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Blank sign-in window in Outlook</b></summary>
 
-Repairs the Microsoft 365 sign-in window that stays blank or stuck on "One moment..." when adding the account in Outlook; with -BorrarCuentasWam removes the work accounts stored in Windows that Teams and Office offer.<br>[`03-repair-signin-window`](02-outlook/03-repair-signin-window.ps1)
+Repairs the Microsoft 365 sign-in window that stays blank or stuck on "One moment..." when adding the account in Outlook; with -BorrarCuentasWam removes the work accounts stored in Windows that Teams and Office offer. Repair deletes the target user's OneAuth cache.<br>[`03-repair-signin-window`](02-outlook/03-repair-signin-window.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\03-repair-signin-window.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/02-outlook/03-repair-signin-window.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-SoloDiagnostico` `-BorrarCuentasWam` `-DryRun` `-Force` `-FaseUsuario` `-DirTrabajo`</sub>
+<sub>Parameters: `-SoloDiagnostico` `-BorrarCuentasWam` `-DryRun` `-Force` `-FaseUsuario` `-DirTrabajo` `-TargetUser`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>New Outlook: user has no mailbox and no license</b></summary>
 
-New Outlook (olk) reset: clears the cached account so a different one can sign in (device joined to another organization).<br>[`04-reset-new-outlook`](02-outlook/04-reset-new-outlook.ps1)
+New Outlook (olk) reset: clears the cached account so a different one can sign in (device joined to another organization). Deletes the target user's OneAuth cache unless -SkipCredentialCache is set.<br>[`04-reset-new-outlook`](02-outlook/04-reset-new-outlook.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\04-reset-new-outlook.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/02-outlook/04-reset-new-outlook.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-SkipCredentialCache` `-SkipAppReset` `-SwitchToClassic` `-NoStart` `-WhatIf`</sub>
+<sub>Parameters: `-SkipCredentialCache` `-SkipAppReset` `-SwitchToClassic` `-NoStart` `-TargetUser` `-WhatIf`</sub>
 
 </details>
 
@@ -207,18 +207,18 @@ Detailed runbook: [`02-fix-onedrive-permissions.md`](03-onedrive/02-fix-onedrive
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Teams will not sign in</b></summary>
 
-Fixes Teams sign-in when it loops or fails to authenticate.<br>[`01-repair-teams-signin`](04-teams/01-repair-teams-signin.ps1)
+Fixes Teams sign-in when it loops or fails to authenticate. Deletes the target user's OneAuth cache.<br>[`01-repair-teams-signin`](04-teams/01-repair-teams-signin.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-repair-teams-signin.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/04-teams/01-repair-teams-signin.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-DryRun` `-Force` `-Aggressive` `-IncludeOutlook` `-RepairTeams` `-LogPath`</sub>
+<sub>Parameters: `-DryRun` `-Force` `-Aggressive` `-IncludeOutlook` `-RepairTeams` `-LogPath` `-TargetUser`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Teams button missing in Outlook</b></summary>
 
-Restores the Teams meeting button when it disappears from classic Outlook.<br>[`02-repair-teams-outlook-addin`](04-teams/02-repair-teams-outlook-addin.ps1)
+Restores the Teams meeting button when it disappears from classic Outlook. Deletes the target user's OneAuth cache.<br>[`02-repair-teams-outlook-addin`](04-teams/02-repair-teams-outlook-addin.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-repair-teams-outlook-addin.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/04-teams/02-repair-teams-outlook-addin.ps1 -OutFile $f; & $f
@@ -229,12 +229,12 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 <details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Teams Outlook add-in keeps turning off</b></summary>
 
-Re-registers the Teams meeting add-in in classic Outlook and hardens it.<br>[`03-repair-teams-addin-com`](04-teams/03-repair-teams-addin-com.ps1)
+Re-registers the Teams meeting add-in in classic Outlook and hardens it. Deletes the target user's OneAuth cache.<br>[`03-repair-teams-addin-com`](04-teams/03-repair-teams-addin-com.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\03-repair-teams-addin-com.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/04-teams/03-repair-teams-addin-com.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-NoKillOutlook`</sub>
+<sub>Parameters: `-NoKillOutlook` `-TargetUser`</sub>
 
 </details>
 
@@ -242,22 +242,23 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Repair the Office install</b></summary>
 
-Repairs the Office installation: quick or online repair, plus reactivation.<br>[`01-repair-office-install`](05-office-apps/01-repair-office-install.ps1)
+Repairs the Office installation: quick or online repair, plus reactivation. Deletes the target user's OneAuth cache.<br>[`01-repair-office-install`](05-office-apps/01-repair-office-install.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\01-repair-office-install.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/05-office-apps/01-repair-office-install.ps1 -OutFile $f; & $f
 ```
+<sub>Parameters: `-TargetUser`</sub>
 
 </details>
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Automatic M365 repair</b></summary>
 
-Unattended engine that diagnoses and repairs OneDrive, Outlook, Office, identity and network.<br>[`02-m365-remediation-engine`](05-office-apps/02-m365-remediation-engine.ps1)
+Unattended engine that diagnoses and repairs OneDrive, Outlook, Office, identity and network. Identity remediation deletes the target user's OneAuth cache.<br>[`02-m365-remediation-engine`](05-office-apps/02-m365-remediation-engine.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\02-m365-remediation-engine.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/05-office-apps/02-m365-remediation-engine.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-TargetService` `-MaxLevel` `-DiagnosticOnly` `-LogPath`</sub>
+<sub>Parameters: `-TargetService` `-MaxLevel` `-DiagnosticOnly` `-LogPath` `-TargetUser`</sub>
 
 </details>
 
@@ -499,30 +500,24 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 </details>
 
-<details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Check which computer certificates have a private key</b></summary>
+<details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Lists certificates in Local Computer > Personal and reports whether they have a private key.</b></summary>
 
-Lists **Local Computer → Personal** and reports `Si` (yes) or `No` in `ClavePrivada`. This read-only check never displays key material.<br>[`03-list-local-certificate-keys`](11-certificates/03-list-local-certificate-keys.ps1)
+Lists certificates in Local Computer > Personal and reports whether they have a private key.<br>[`03-list-local-certificate-keys`](11-certificates/03-list-local-certificate-keys.ps1)
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\11-certificates\03-list-local-certificate-keys.ps1"
+Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\03-list-local-certificate-keys.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/11-certificates/03-list-local-certificate-keys.ps1 -OutFile $f; & $f
 ```
 
 </details>
 
-<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Move personal certificates between computers</b></summary>
+<details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> + <img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Exports or imports certificates from the Windows Personal store in bulk.</b></summary>
 
-Exports certificates and their exportable private keys to password-protected `.pfx` files. If a key cannot be copied, it saves the public certificate as `.cer` and reports the limitation.<br>[`04-move-personal-certificates`](11-certificates/04-move-personal-certificates.ps1)
-
-From the repository root, open Windows PowerShell as an administrator for `-Scope LocalMachine`. For **Current User → Personal**, run as the certificate owner and use `-Scope CurrentUser` (the default).
+Exports or imports certificates from the Windows Personal store in bulk.<br>[`04-move-personal-certificates`](11-certificates/04-move-personal-certificates.ps1)
 
 ```powershell
-# Source: export to a new folder
-.\11-certificates\04-move-personal-certificates.ps1 -Scope LocalMachine -Path "$env:LOCALAPPDATA\Certificados-Equipo"
-# Destination: copy the folder and pass its location to -Path
-.\11-certificates\04-move-personal-certificates.ps1 -Import -Scope LocalMachine -Path ".\Certificados-Equipo"
+Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\04-move-personal-certificates.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/11-certificates/04-move-personal-certificates.ps1 -OutFile $f; & $f
 ```
-
-Use `-WhatIf` to preview. Enter the same password when importing. Keep the `.pfx` backup in a protected location.
+<sub>Parameters: `-Path` `-Scope` `-Import` `-Password` `-WhatIf`</sub>
 
 </details>
 
