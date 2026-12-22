@@ -176,16 +176,14 @@ function Get-ResponseFile {
     return $dst
 }
 
-# Ruta que solo escriben los administradores, o firma valida de iManage (Work Desktop deja su
-# desinstalador en ProgramData, donde un usuario puede crear ficheros).
-function Test-TrustedExe {
+# Solo se ejecuta lo que esta en rutas donde unicamente escriben los administradores.
+function Test-TrustedPath {
     param([string]$Path)
     try { $full = [IO.Path]::GetFullPath($Path) } catch { return $false }
     foreach ($r in $env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:ProgramData\Package Cache") {
         if ($r -and $full.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
-    $f = Get-AuthenticodeSignature -LiteralPath $full
-    return ($f.Status -eq 'Valid' -and $f.SignerCertificate.Subject -match '(^|, )O="?iManage')
+    return $false
 }
 
 # Devuelve ejecutable y argumentos silenciosos, o $null si no se conoce via silenciosa:
@@ -204,8 +202,20 @@ function Get-SilentCommand {
     if ($raw -match '^\s*"([^"]+)"\s*(.*)$')       { $exe = $Matches[1]; $arg = $Matches[2].Trim() }
     elseif ($raw -match '^\s*(.+?\.exe)\s*(.*)$')  { $exe = $Matches[1]; $arg = $Matches[2].Trim() }
     else { return $null }
+    # Work Desktop registra su desinstalador en ProgramData, donde un usuario puede dejar una DLL
+    # al lado. Se usa la copia identica que el producto tiene en Program Files.
+    if ($exe -like "$env:ProgramData\iManage\*") {
+        $hoja = Split-Path $exe -Leaf
+        $copia = Get-Item -Path "$env:ProgramFiles\iManage\Work*\*\cleanup\$hoja", "${env:ProgramFiles(x86)}\iManage\Work*\*\cleanup\$hoja" -ErrorAction SilentlyContinue |
+            Sort-Object { $_.FullName -notlike "*$($Entry.DisplayVersion)*" } | Select-Object -First 1
+        if (-not $copia) { return $null }
+        # Desde su carpeta no puede borrarse a si mismo y falla a medias: se lanza una copia.
+        $dir = Join-Path $script:TmpDir 'work-desktop'
+        if (-not (Test-Path -LiteralPath $dir)) { Copy-Item -LiteralPath $copia.DirectoryName -Destination $dir -Recurse -Force -WhatIf:$false }
+        $exe = Join-Path $dir $hoja
+    }
     if (-not (Test-Path -LiteralPath $exe)) { return $null }
-    if (-not (Test-TrustedExe $exe)) { Write-Log "Ruta o firma no fiable, no se ejecuta: $exe" 'ERR'; return $null }
+    if (-not (Test-TrustedPath $exe)) { Write-Log "Ruta no fiable, no se ejecuta: $exe" 'ERR'; return $null }
 
     if ($exe -match 'InstallShield Installation Information') {
         $iss = Get-ResponseFile $Entry
@@ -270,32 +280,74 @@ function Wait-Uninstall {
 
 # ---------------------------------------------------------------- restos
 
+# Borra un arbol sin salir de el. Mantiene abierta cada carpeta de la ruta sin permitir que la
+# renombren o borren, para que un usuario no pueda cambiarla por un enlace a mitad del borrado.
+# De los enlaces que haya dentro se quita el enlace, nunca su destino.
+$CodigoBorrado = @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class BorradoSeguro {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string n, uint acc, uint share, IntPtr sec, uint disp, uint flags, IntPtr tpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle h, byte[] info);
+
+    public static SafeFileHandle Bloquear(string dir) {
+        // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES; comparte lectura y escritura, no borrado.
+        // OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+        SafeFileHandle h = CreateFileW(dir, 0x81, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (h.IsInvalid) throw new IOException(dir + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+        byte[] b = new byte[52];
+        if (!GetFileInformationByHandle(h, b)) { h.Dispose(); throw new IOException("No se pueden leer los atributos de " + dir); }
+        if ((BitConverter.ToUInt32(b, 0) & 0x400) != 0) { h.Dispose(); throw new IOException("Es un enlace, no se borra: " + dir); }
+        return h;
+    }
+    public static void Borrar(string ruta) {
+        List<SafeFileHandle> padres = new List<SafeFileHandle>();
+        try {
+            Stack<string> s = new Stack<string>();
+            for (string d = Path.GetDirectoryName(ruta); d != null; d = Path.GetDirectoryName(d)) s.Push(d);
+            while (s.Count > 0) padres.Add(Bloquear(s.Pop()));
+            string error = null;
+            Arbol(ruta, ref error);
+            if (error != null) throw new IOException(error);
+        } finally { foreach (SafeFileHandle h in padres) h.Dispose(); }
+    }
+    static void Arbol(string dir, ref string error) {
+        using (SafeFileHandle h = Bloquear(dir)) {
+            foreach (FileSystemInfo f in new DirectoryInfo(dir).GetFileSystemInfos()) {
+                try {
+                    bool enlace = (f.Attributes & FileAttributes.ReparsePoint) != 0;
+                    bool carpeta = (f.Attributes & FileAttributes.Directory) != 0;
+                    if (carpeta && !enlace) { Arbol(f.FullName, ref error); continue; }
+                    if (!enlace && (f.Attributes & FileAttributes.ReadOnly) != 0) f.Attributes = FileAttributes.Normal;
+                    if (carpeta) Directory.Delete(f.FullName, false); else File.Delete(f.FullName);
+                } catch (Exception e) { if (error == null) error = e.Message; }
+            }
+        }
+        try { Directory.Delete(dir, false); } catch (Exception e) { if (error == null) error = e.Message; }
+    }
+}
+'@
+
 function Remove-Resto {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    $esCarpeta = Test-Path -LiteralPath $Path -PathType Container
-    $esDisco = $Path -match '^[A-Za-z]:\\'
-    if ($esDisco) {
-        # Un usuario puede cambiar su carpeta por un enlace a otra: no se sigue ninguno.
-        for ($d = $Path; $d; $d = [IO.Path]::GetDirectoryName($d)) {
-            if ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) {
-                Write-Log "Es un enlace o pasa por uno, no se borra: $Path ($d)" 'WARN'
-                return
-            }
-        }
-    }
     if (-not $PSCmdlet.ShouldProcess($Path, 'Eliminar')) { return }
     try {
-        if ($esDisco -and $esCarpeta) {
-            # rd quita los enlaces de dentro sin entrar en su destino; Remove-Item de 5.1 no lo garantiza.
-            $err = & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "$Path" 2>&1
-            if (Test-Path -LiteralPath $Path) { throw "$($err | Select-Object -First 1)" }
-        } else { Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop }
+        if ($Path -match '^[A-Za-z]:\\') { [BorradoSeguro]::Borrar($Path) }
+        else { Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop }
         Write-Log "Eliminado: $Path" 'OK'
     } catch {
+        $motivo = $_.Exception.GetBaseException().Message
+        if ($motivo -match 'Es un enlace') { Write-Log $motivo 'WARN'; return }
         # Suele ser una DLL cargada en el Explorador o en Office: se suelta al reiniciar.
         $script:Reinicio = $true
-        Write-Log "En uso, queda parte: $Path | $($_.Exception.Message)" 'WARN'
+        Write-Log "En uso, queda parte: $Path | $motivo" 'WARN'
     }
 }
 
@@ -319,6 +371,14 @@ Write-Log "INICIO desinstalacion de iManage | equipo $env:COMPUTERNAME | usuario
 # En Program Files: hereda permisos que solo dejan escribir a administradores.
 $script:TmpDir = Join-Path $env:ProgramFiles ('rm-imanage-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void][IO.Directory]::CreateDirectory($script:TmpDir)
+
+# Add-Type compila en TEMP: se apunta a la carpeta protegida mientras dura.
+$tempPrevio = $env:TEMP, $env:TMP
+try {
+    $env:TEMP = $env:TMP = $script:TmpDir
+    if (-not ('BorradoSeguro' -as [type])) { Add-Type -TypeDefinition $CodigoBorrado -ErrorAction Stop }
+} catch { Write-Log "No se podran borrar las carpetas residuales: $($_.Exception.Message)" 'WARN' }
+finally { $env:TEMP, $env:TMP = $tempPrevio }
 
 if (-not (Close-Office)) {
     Remove-Item -LiteralPath $script:TmpDir -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
