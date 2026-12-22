@@ -280,56 +280,60 @@ function Wait-Uninstall {
 
 # ---------------------------------------------------------------- restos
 
-# Borra un arbol sin salir de el. Mantiene abierta cada carpeta de la ruta sin permitir que la
-# renombren o borren, para que un usuario no pueda cambiarla por un enlace a mitad del borrado.
+# Borra un arbol sin salir de el. Cada elemento se abre sin seguir enlaces, se comprueba que su
+# ruta real es la esperada y se borra ese mismo objeto abierto. Si un usuario cambia una carpeta
+# por un enlace a mitad del borrado, la ruta real deja de coincidir y no se toca.
 # De los enlaces que haya dentro se quita el enlace, nunca su destino.
 $CodigoBorrado = @'
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 public static class BorradoSeguro {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFileW(string n, uint acc, uint share, IntPtr sec, uint disp, uint flags, IntPtr tpl);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetFileInformationByHandle(SafeFileHandle h, byte[] info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder b, uint n, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle h, int clase, byte[] info, uint n);
 
-    public static SafeFileHandle Bloquear(string dir) {
-        // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES; comparte lectura y escritura, no borrado.
-        // OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
-        SafeFileHandle h = CreateFileW(dir, 0x81, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-        if (h.IsInvalid) throw new IOException(dir + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
-        byte[] b = new byte[52];
-        if (!GetFileInformationByHandle(h, b)) { h.Dispose(); throw new IOException("No se pueden leer los atributos de " + dir); }
-        if ((BitConverter.ToUInt32(b, 0) & 0x400) != 0) { h.Dispose(); throw new IOException("Es un enlace, no se borra: " + dir); }
-        return h;
-    }
+    static string Error(string ruta) { return ruta + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message; }
+
     public static void Borrar(string ruta) {
-        List<SafeFileHandle> padres = new List<SafeFileHandle>();
-        try {
-            Stack<string> s = new Stack<string>();
-            for (string d = Path.GetDirectoryName(ruta); d != null; d = Path.GetDirectoryName(d)) s.Push(d);
-            while (s.Count > 0) padres.Add(Bloquear(s.Pop()));
-            string error = null;
-            Arbol(ruta, ref error);
-            if (error != null) throw new IOException(error);
-        } finally { foreach (SafeFileHandle h in padres) h.Dispose(); }
+        string error = null;
+        Elemento(ruta.TrimEnd('\\'), true, ref error);
+        if (error != null) throw new IOException(error);
     }
-    static void Arbol(string dir, ref string error) {
-        using (SafeFileHandle h = Bloquear(dir)) {
-            foreach (FileSystemInfo f in new DirectoryInfo(dir).GetFileSystemInfos()) {
-                try {
-                    bool enlace = (f.Attributes & FileAttributes.ReparsePoint) != 0;
-                    bool carpeta = (f.Attributes & FileAttributes.Directory) != 0;
-                    if (carpeta && !enlace) { Arbol(f.FullName, ref error); continue; }
-                    if (!enlace && (f.Attributes & FileAttributes.ReadOnly) != 0) f.Attributes = FileAttributes.Normal;
-                    if (carpeta) Directory.Delete(f.FullName, false); else File.Delete(f.FullName);
-                } catch (Exception e) { if (error == null) error = e.Message; }
+    static void Elemento(string ruta, bool raiz, ref string error) {
+        // DELETE | FILE_READ_ATTRIBUTES; comparte todo; OPEN_EXISTING;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+        using (SafeFileHandle h = CreateFileW(@"\\?\" + ruta, 0x10080, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) { if (error == null) error = Error(ruta); return; }
+            StringBuilder real = new StringBuilder(32768);
+            if (GetFinalPathNameByHandleW(h, real, 32768, 0) == 0) { if (error == null) error = Error(ruta); return; }
+            if (!String.Equals(real.ToString(), @"\\?\" + ruta, StringComparison.OrdinalIgnoreCase)) {
+                error = "Es un enlace o pasa por uno, no se borra: " + ruta; return;
             }
+            byte[] b = new byte[52];
+            if (!GetFileInformationByHandle(h, b)) { if (error == null) error = Error(ruta); return; }
+            uint attr = BitConverter.ToUInt32(b, 0);
+            bool enlace = (attr & 0x400) != 0;
+            if (enlace && raiz) { error = "Es un enlace o pasa por uno, no se borra: " + ruta; return; }
+            if (!enlace && (attr & 0x10) != 0) {
+                string[] hijos;
+                try { hijos = Directory.GetFileSystemEntries(ruta); }
+                catch (Exception e) { if (error == null) error = e.Message; return; }
+                foreach (string x in hijos) Elemento(ruta + "\\" + Path.GetFileName(x), false, ref error);
+            }
+            // FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+            // En un Windows sin esa clase, FileDispositionInfo.
+            if (!SetFileInformationByHandle(h, 21, BitConverter.GetBytes(0x13), 4) &&
+                !SetFileInformationByHandle(h, 4, new byte[] { 1 }, 1) && error == null) error = Error(ruta);
         }
-        try { Directory.Delete(dir, false); } catch (Exception e) { if (error == null) error = e.Message; }
     }
 }
 '@
