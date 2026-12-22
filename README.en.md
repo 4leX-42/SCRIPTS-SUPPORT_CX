@@ -287,12 +287,12 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::Sec
 
 <details><summary><img src=".github/icons/badge-admin.svg" height="20" align="top" alt="admin"> <b>Uninstall iManage</b></summary>
 
-Fully uninstalls iManage Work Desktop along with its Office add-ins.<br>[`03-uninstall-imanage`](06-applications/03-uninstall-imanage.ps1)
+Silently and fully uninstalls iManage: Work Desktop, Drive, Drive Native, Agent Services and Office add-ins.<br>[`03-uninstall-imanage`](06-applications/03-uninstall-imanage.ps1)
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force; [Net.ServicePointManager]::SecurityProtocol=3072; $f="$env:TEMP\03-uninstall-imanage.ps1"; irm https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main/06-applications/03-uninstall-imanage.ps1 -OutFile $f; & $f
 ```
-<sub>Parameters: `-WhatIf`</sub>
+<sub>Parameters: `-CloseOffice` `-TimeoutSec` `-WhatIf`</sub>
 
 </details>
 
