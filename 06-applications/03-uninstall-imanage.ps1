@@ -74,10 +74,10 @@ if (-not ([Security.Principal.WindowsPrincipal]$yo).IsInRole([Security.Principal
 
 # ---------------------------------------------------------------- deteccion
 
+# Solo HKLM: lo de HKCU lo puede escribir cualquier usuario y aqui se ejecutaria elevado.
 function Get-IManageEntry {
     $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and ($_.DisplayName -match $Patron -or $_.Publisher -match 'iManage') }
 }
@@ -157,7 +157,6 @@ function Get-ResponseFile {
     $dst = Join-Path $script:TmpDir ('{0}.iss' -f $(if ($esDrive) { 'drive' } else { 'work' }))
     $rutas = if ($esDrive) { "$env:ProgramFiles\iManage\Drive\*\program\support\SXSUninstall.iss" }
              else {
-                 "$env:ProgramData\iManage\Work\iManageWorkDesktopForWindows\SXSUninstall.iss"
                  "$env:ProgramFiles\iManage\Work*\*\cleanup\SXSUninstall.iss"
                  "${env:ProgramFiles(x86)}\iManage\Work*\*\cleanup\SXSUninstall.iss"
              }
@@ -177,6 +176,18 @@ function Get-ResponseFile {
     return $dst
 }
 
+# Ruta que solo escriben los administradores, o firma valida de iManage (Work Desktop deja su
+# desinstalador en ProgramData, donde un usuario puede crear ficheros).
+function Test-TrustedExe {
+    param([string]$Path)
+    try { $full = [IO.Path]::GetFullPath($Path) } catch { return $false }
+    foreach ($r in $env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:ProgramData\Package Cache") {
+        if ($r -and $full.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $f = Get-AuthenticodeSignature -LiteralPath $full
+    return ($f.Status -eq 'Valid' -and $f.SignerCertificate.Subject -match '(^|, )O="?iManage')
+}
+
 # Devuelve ejecutable y argumentos silenciosos, o $null si no se conoce via silenciosa:
 # mejor avisar que lanzar algo que abra una ventana.
 function Get-SilentCommand {
@@ -194,6 +205,7 @@ function Get-SilentCommand {
     elseif ($raw -match '^\s*(.+?\.exe)\s*(.*)$')  { $exe = $Matches[1]; $arg = $Matches[2].Trim() }
     else { return $null }
     if (-not (Test-Path -LiteralPath $exe)) { return $null }
+    if (-not (Test-TrustedExe $exe)) { Write-Log "Ruta o firma no fiable, no se ejecuta: $exe" 'ERR'; return $null }
 
     if ($exe -match 'InstallShield Installation Information') {
         $iss = Get-ResponseFile $Entry
@@ -261,9 +273,24 @@ function Wait-Uninstall {
 function Remove-Resto {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return }
+    $esCarpeta = Test-Path -LiteralPath $Path -PathType Container
+    $esDisco = $Path -match '^[A-Za-z]:\\'
+    if ($esDisco) {
+        # Un usuario puede cambiar su carpeta por un enlace a otra: no se sigue ninguno.
+        for ($d = $Path; $d; $d = [IO.Path]::GetDirectoryName($d)) {
+            if ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) {
+                Write-Log "Es un enlace o pasa por uno, no se borra: $Path ($d)" 'WARN'
+                return
+            }
+        }
+    }
     if (-not $PSCmdlet.ShouldProcess($Path, 'Eliminar')) { return }
     try {
-        Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop
+        if ($esDisco -and $esCarpeta) {
+            # rd quita los enlaces de dentro sin entrar en su destino; Remove-Item de 5.1 no lo garantiza.
+            $err = & "$env:SystemRoot\System32\cmd.exe" /d /c rd /s /q "$Path" 2>&1
+            if (Test-Path -LiteralPath $Path) { throw "$($err | Select-Object -First 1)" }
+        } else { Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop }
         Write-Log "Eliminado: $Path" 'OK'
     } catch {
         # Suele ser una DLL cargada en el Explorador o en Office: se suelta al reiniciar.
@@ -289,7 +316,8 @@ function Get-TargetUser {
 
 Write-Log "INICIO desinstalacion de iManage | equipo $env:COMPUTERNAME | usuario $env:USERNAME"
 
-$script:TmpDir = Join-Path $env:TEMP ('rm-imanage-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+# En Program Files: hereda permisos que solo dejan escribir a administradores.
+$script:TmpDir = Join-Path $env:ProgramFiles ('rm-imanage-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void][IO.Directory]::CreateDirectory($script:TmpDir)
 
 if (-not (Close-Office)) {
