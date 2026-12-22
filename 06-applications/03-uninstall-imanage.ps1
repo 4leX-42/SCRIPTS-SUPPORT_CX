@@ -2,410 +2,375 @@
 
 <#
 .SYNOPSIS
-    [ES] Desinstala iManage Work Desktop por completo, con sus complementos de Office.
-    [EN] Fully uninstalls iManage Work Desktop along with its Office add-ins.
+    [ES] Desinstala iManage por completo y en silencio: Work Desktop, Drive, Drive Native, Agent Services y complementos de Office.
+    [EN] Silently and fully uninstalls iManage: Work Desktop, Drive, Drive Native, Agent Services and Office add-ins.
+.DESCRIPTION
+    Sin ventanas ni preguntas. Cada producto se quita con su via silenciosa:
+      - Agent Services, Drive Native: bundle WiX Burn, /uninstall /quiet /norestart.
+      - Work Desktop: su QuietUninstallString (iManageWorkDesktopforWindows.exe /uninstall /quiet).
+      - Drive: InstallShield InstallScript. No publica QuietUninstallString y su
+        UninstallString pregunta Si/No; se responde con el SXSUninstall.iss del producto.
+    Agent Services va primero: iManage avisa de que al reves puede fallar Work Desktop.
+
+    Los restos solo se borran si no queda ningun producto registrado. Si algo falla, no se
+    tocan sus carpetas, para que se pueda reintentar.
+
+    Con Office o Acrobat abiertos, el desinstalador de Work Desktop se queda esperando sin
+    fin. Por eso se cierran antes, de forma ordenada (preguntan si hay cambios sin guardar).
+    Si alguno sigue abierto a los 20 s, el script para sin haber tocado nada.
+
+    Codigos de salida: 0 correcto, 3010 correcto pero hay que reiniciar, 1 queda algo
+    instalado, 2 Office o Acrobat siguen abiertos, 5 sin permisos de administrador.
+.PARAMETER CloseOffice
+    Cierra a la fuerza Office y Acrobat si no se cierran solos. Se pierde lo que no este
+    guardado.
+.PARAMETER TimeoutSec
+    Tiempo maximo por producto. Pasado ese tiempo se corta y se sigue con el siguiente.
+.EXAMPLE
+    .\03-uninstall-imanage.ps1
+.EXAMPLE
+    .\03-uninstall-imanage.ps1 -CloseOffice
+.EXAMPLE
+    .\03-uninstall-imanage.ps1 -WhatIf
+    Ensena lo que haria, sin cambiar nada.
 .NOTES
     Contexto: admin
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true)]
-param()
+param(
+    [switch]$CloseOffice,
+    [ValidateRange(30, 3600)][int]$TimeoutSec = 300
+)
 
-$ErrorActionPreference = 'SilentlyContinue'
-$ConfirmPreference = 'None'
+$ErrorActionPreference = 'Continue'
+$ConfirmPreference     = 'None'
+$ProgressPreference    = 'SilentlyContinue'
 
-# =========================
-# CONFIG
-# =========================
-$LogRoot = "C:\Scripts\Logs"
-$LogPath = Join-Path $LogRoot ("Remove-iManage_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+# Con -WhatIf, cargar el modulo ensuciaria la salida con sus alias.
+$simular = $WhatIfPreference; $WhatIfPreference = $false
+Import-Module CimCmdlets -ErrorAction SilentlyContinue
+$WhatIfPreference = $simular
 
-New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null
+$Reloj    = [Diagnostics.Stopwatch]::StartNew()
+$LogRoot  = 'C:\Scripts\Logs'
+$LogPath  = Join-Path $LogRoot ('Remove-iManage_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+$Patron   = 'iManage|WorkSite'
+$Reinicio = $false
 
 function Write-Log {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Message,
-
-        [ValidateSet('INFO','OK','WARN','ERR')]
-        [string]$Level = 'INFO'
-    )
-
-    $ts   = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    $line = "[$ts] [$Level] $Message"
-
-    Add-Content -Path $LogPath -Value $line
-
-    $color = switch ($Level) {
-        'INFO' { 'Cyan' }
-        'OK'   { 'Green' }
-        'WARN' { 'Yellow' }
-        'ERR'  { 'Red' }
-    }
-
-    Write-Host $line -ForegroundColor $color
+    param([string]$Message, [ValidateSet('INFO', 'OK', 'WARN', 'ERR')][string]$Level = 'INFO')
+    $line = '[{0}] [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    try { [IO.File]::AppendAllText($LogPath, "$line`r`n") } catch { }
+    Write-Host $line -ForegroundColor @{ INFO = 'Cyan'; OK = 'Green'; WARN = 'Yellow'; ERR = 'Red' }[$Level]
 }
 
-function Remove-PathSafe {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Path
-    )
+$yo = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ([Security.Principal.WindowsPrincipal]$yo).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'Hace falta PowerShell como administrador.' -ForegroundColor Red
+    exit 5
+}
+[void][IO.Directory]::CreateDirectory($LogRoot)
 
-    if (Test-Path -LiteralPath $Path) {
-        Write-Log "Encontrada ruta: $Path" 'INFO'
-        if ($PSCmdlet.ShouldProcess($Path, 'Eliminar carpeta/archivo')) {
-            try {
-                Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop
-                Write-Log "Eliminado: $Path" 'OK'
-            }
-            catch {
-                Write-Log "No se pudo eliminar: ${Path} | $($_.Exception.Message)" 'ERR'
-            }
-        }
-    }
-    else {
-        Write-Log "[NO ESTA] $Path" 'INFO'
+# ---------------------------------------------------------------- deteccion
+
+function Get-IManageEntry {
+    $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -and ($_.DisplayName -match $Patron -or $_.Publisher -match 'iManage') }
+}
+
+function Get-IManageOrder {
+    param($Entry)
+    switch -Regex ($Entry.DisplayName) {
+        'Agent Services' { return 1 }
+        'Drive Native'   { return 2 }
+        'Drive'          { return 3 }
+        'Work'           { return 4 }
+        default          { return 5 }
     }
 }
 
-function Remove-RegistryKeySafe {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Path
-    )
+# Un producto deja hasta dos entradas: la visible y la interna (MSI del bundle o InstallShield).
+# Se prueba antes la que trae via silenciosa; la otra suele desaparecer con ella.
+function Get-IManagePriority {
+    param($Entry)
+    if ($Entry.QuietUninstallString) { return 1 }
+    if ($Entry.UninstallString -match 'InstallShield Installation Information') { return 2 }
+    if ($Entry.UninstallString -match 'msiexec') { return 3 }
+    return 4
+}
 
-    if (Test-Path -LiteralPath $Path) {
-        Write-Log "Encontrada clave: $Path" 'INFO'
-        if ($PSCmdlet.ShouldProcess($Path, 'Eliminar clave de registro')) {
-            try {
-                Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop
-                Write-Log "Eliminada clave: $Path" 'OK'
-            }
-            catch {
-                Write-Log "No se pudo eliminar clave: ${Path} | $($_.Exception.Message)" 'ERR'
-            }
-        }
+# ---------------------------------------------------------------- procesos y servicios
+
+function Stop-IManage {
+    param([switch]$Quiet)
+    # Primero los servicios: si no, vuelven a arrancar los procesos.
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
+            Where-Object { $_.State -ne 'Stopped' -and "$($_.Name) $($_.DisplayName) $($_.PathName)" -match "$Patron|imDrive" })) {
+        if (-not $PSCmdlet.ShouldProcess($s.Name, 'Detener servicio')) { continue }
+        # Sin esperar a que el servicio conteste: su proceso se cierra justo despues.
+        & "$env:SystemRoot\System32\sc.exe" stop $s.Name | Out-Null
+        if (-not $Quiet) { Write-Log "Servicio detenido: $($s.Name)" }
     }
-    else {
-        Write-Log "[NO ESTA] $Path" 'INFO'
+    foreach ($p in @(Get-Process | Where-Object { $_.Path -match '\\iManage\\' -or $_.ProcessName -match '^(imanage|imdrive|imwork|worksite)' })) {
+        if (-not $PSCmdlet.ShouldProcess($p.ProcessName, 'Detener proceso')) { continue }
+        try {
+            $p.Kill()
+            if (-not $Quiet) { Write-Log "Proceso detenido: $($p.ProcessName)" }
+        } catch { if (-not $p.HasExited) { Write-Log "No se pudo detener $($p.ProcessName): $($_.Exception.Message)" 'WARN' } }
     }
 }
 
-function Stop-ProcessesByPattern {
-    param(
-        [string[]]$Patterns
-    )
+# Devuelve $true si no queda abierto nada que bloquee el desinstalador de Work Desktop.
+function Close-Office {
+    $nombres = 'OUTLOOK', 'WINWORD', 'EXCEL', 'POWERPNT', 'WINPROJ', 'ONENOTE', 'MSACCESS', 'VISIO', 'Acrobat', 'AcroRd32'
+    $abiertos = @(Get-Process -Name $nombres -ErrorAction SilentlyContinue)
+    if (-not $abiertos) { return $true }
+    $lista = ($abiertos.ProcessName | Sort-Object -Unique) -join ', '
+    if (-not $PSCmdlet.ShouldProcess($lista, 'Cerrar')) { return $true }
 
-    $allProcs = Get-Process -ErrorAction SilentlyContinue
-    foreach ($proc in $allProcs) {
-        foreach ($pattern in $Patterns) {
-            if ($proc.ProcessName -like $pattern) {
-                Write-Log "Proceso detectado: $($proc.ProcessName) (PID $($proc.Id))" 'WARN'
-                if ($PSCmdlet.ShouldProcess($proc.ProcessName, 'Detener proceso')) {
-                    try {
-                        Stop-Process -Id $proc.Id -Force -Confirm:$false -ErrorAction Stop
-                        Write-Log "Proceso detenido: $($proc.ProcessName)" 'OK'
-                    }
-                    catch {
-                        Write-Log "No se pudo detener $($proc.ProcessName): $($_.Exception.Message)" 'ERR'
-                    }
-                }
-                break
-            }
-        }
+    Write-Log "Cerrando: $lista" 'WARN'
+    foreach ($p in $abiertos) { try { [void]$p.CloseMainWindow() } catch { } }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    while (($abiertos = @(Get-Process -Name $nombres -ErrorAction SilentlyContinue)) -and $t.Elapsed.TotalSeconds -lt $(if ($CloseOffice) { 5 } else { 20 })) {
+        Start-Sleep -Milliseconds 500
     }
+    if ($abiertos -and $CloseOffice) {
+        foreach ($p in $abiertos) { try { $p.Kill(); [void]$p.WaitForExit(5000) } catch { } }
+        $abiertos = @(Get-Process -Name $nombres -ErrorAction SilentlyContinue)
+    }
+    if (-not $abiertos) { return $true }
+    Write-Log "Siguen abiertos: $(($abiertos.ProcessName | Sort-Object -Unique) -join ', ')" 'ERR'
+    return $false
 }
 
-function Stop-ServicesByPattern {
-    param(
-        [string[]]$Patterns
-    )
+# ---------------------------------------------------------------- desinstalacion
 
-    $services = Get-Service -ErrorAction SilentlyContinue
-    foreach ($svc in $services) {
-        foreach ($pattern in $Patterns) {
-            if ($svc.Name -like $pattern -or $svc.DisplayName -like $pattern) {
-                Write-Log "Servicio detectado: $($svc.Name) / $($svc.DisplayName)" 'WARN'
-                if ($PSCmdlet.ShouldProcess($svc.Name, 'Detener servicio')) {
-                    try {
-                        if ($svc.Status -ne 'Stopped') {
-                            Stop-Service -Name $svc.Name -Force -Confirm:$false -ErrorAction Stop
-                            Write-Log "Servicio detenido: $($svc.Name)" 'OK'
-                        }
-                        else {
-                            Write-Log "[YA PARADO] $($svc.Name)" 'INFO'
-                        }
-                    }
-                    catch {
-                        Write-Log "No se pudo detener servicio $($svc.Name): $($_.Exception.Message)" 'ERR'
-                    }
-                }
-                break
-            }
-        }
-    }
+# Fichero de respuestas que contesta "Si" al dialogo de InstallShield. Se usa el del producto;
+# si falta, se genera con los mismos dialogos.
+function Get-ResponseFile {
+    param($Entry)
+    $esDrive = $Entry.DisplayName -match 'Drive'
+    $dst = Join-Path $script:TmpDir ('{0}.iss' -f $(if ($esDrive) { 'drive' } else { 'work' }))
+    $rutas = if ($esDrive) { "$env:ProgramFiles\iManage\Drive\*\program\support\SXSUninstall.iss" }
+             else {
+                 "$env:ProgramData\iManage\Work\iManageWorkDesktopForWindows\SXSUninstall.iss"
+                 "$env:ProgramFiles\iManage\Work*\*\cleanup\SXSUninstall.iss"
+                 "${env:ProgramFiles(x86)}\iManage\Work*\*\cleanup\SXSUninstall.iss"
+             }
+    $src = Get-Item -Path $rutas -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName -notlike "*$($Entry.DisplayVersion)*" } | Select-Object -First 1
+    if ($src) { Copy-Item -LiteralPath $src.FullName -Destination $dst -Force -WhatIf:$false; return $dst }
+
+    $id  = if ($esDrive) { '{BFA07773-2162-478B-9CAF-3F839D9C67DD}' } else { '{87B9416E-30A1-46FD-9FBA-1D4DC33D923F}' }
+    $app = if ($esDrive) { 'iManage Drive' } else { 'Work' }
+    $iss = '[InstallShield Silent]', 'Version=v7.00', 'File=Response File',
+           '[File Transfer]', 'OverwrittenReadOnly=NoToAll',
+           "[$id-DlgOrder]", "Dlg0=$id-MessageBox-0", 'Count=2', "Dlg1=$id-SdFinish-0",
+           "[$id-MessageBox-0]", 'Result=6',
+           '[Application]', "Name=$app", "Version=$($Entry.DisplayVersion)", 'Company=iManage', 'Lang=0409',
+           "[$id-SdFinish-0]", 'Result=1', 'bOpt1=0', 'bOpt2=0'
+    [IO.File]::WriteAllLines($dst, [string[]]$iss, [Text.Encoding]::ASCII)
+    return $dst
 }
 
-function Get-UninstallEntries {
-    $roots = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    )
+# Devuelve ejecutable y argumentos silenciosos, o $null si no se conoce via silenciosa:
+# mejor avisar que lanzar algo que abra una ventana.
+function Get-SilentCommand {
+    param($Entry)
+    $raw = if ($Entry.QuietUninstallString) { $Entry.QuietUninstallString } else { $Entry.UninstallString }
+    if (-not $raw) { return $null }
 
-    $entries = foreach ($root in $roots) {
-        Get-ItemProperty -Path $root -ErrorAction SilentlyContinue
+    if ($raw -match 'msiexec') {
+        $guid = [regex]::Match("$raw $($Entry.PSChildName)", '\{[0-9A-Fa-f\-]{36}\}').Value
+        if (-not $guid) { return $null }
+        return @{ File = "$env:SystemRoot\System32\msiexec.exe"; Args = "/x $guid /qn /norestart REBOOT=ReallySuppress" }
     }
 
-    $entries | Where-Object {
-        $_.DisplayName -and (
-            $_.DisplayName -match 'iManage' -or
-            $_.DisplayName -match 'WorkSite' -or
-            $_.Publisher   -match 'iManage'
-        )
+    if ($raw -match '^\s*"([^"]+)"\s*(.*)$')       { $exe = $Matches[1]; $arg = $Matches[2].Trim() }
+    elseif ($raw -match '^\s*(.+?\.exe)\s*(.*)$')  { $exe = $Matches[1]; $arg = $Matches[2].Trim() }
+    else { return $null }
+    if (-not (Test-Path -LiteralPath $exe)) { return $null }
+
+    if ($exe -match 'InstallShield Installation Information') {
+        $iss = Get-ResponseFile $Entry
+        $log = [IO.Path]::ChangeExtension($iss, '.log')
+        return @{ File = $exe; Args = "-runfromtemp -l0x0409 -removeonly -s -f1`"$iss`" -f2`"$log`""; IssLog = $log }
     }
+    if ($arg -match '/uninstall') {
+        if ($arg -notmatch '/quiet') { $arg += ' /quiet' }
+        if ($exe -match '\\Package Cache\\' -and $arg -notmatch '/norestart') { $arg += ' /norestart' }
+        return @{ File = $exe; Args = $arg }
+    }
+    if ($Entry.QuietUninstallString) { return @{ File = $exe; Args = $arg } }
+    return $null
 }
 
-function Invoke-UninstallEntry {
-    param(
-        [Parameter(Mandatory)]
-        $App
-    )
+function Start-Uninstall {
+    param($Entry)
+    $nombre = "$($Entry.DisplayName) $($Entry.DisplayVersion)"
+    $cmd = Get-SilentCommand $Entry
+    if (-not $cmd) { Write-Log "Sin via silenciosa conocida: $nombre | $($Entry.UninstallString)" 'WARN'; return }
+    if (-not $PSCmdlet.ShouldProcess($nombre, "Desinstalar: $($cmd.File) $($cmd.Args)")) { return }
 
-    $displayName = $App.DisplayName
-    $uninstallString = $App.UninstallString
-    $quietString = $App.QuietUninstallString
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Write-Log "Desinstalando $nombre"
+    try {
+        # Sin -Wait: espera tambien a los procesos hijos, aunque el desinstalador haya acabado.
+        $p = Start-Process -FilePath $cmd.File -ArgumentList $cmd.Args -PassThru -WindowStyle Hidden -ErrorAction Stop
+        $null = $p.Handle   # sin esto, ExitCode sale vacio en PowerShell 5.1
+    } catch { Write-Log "No arranca el desinstalador de ${nombre}: $($_.Exception.Message)" 'ERR'; return }
+    return @{ Entry = $Entry; Nombre = $nombre; Cmd = $cmd; Proc = $p; Reloj = $t }
+}
 
-    Write-Log "Aplicacion detectada: $displayName" 'INFO'
+function Wait-Uninstall {
+    param($Job)
+    $Entry = $Job.Entry; $nombre = $Job.Nombre; $cmd = $Job.Cmd; $p = $Job.Proc; $t = $Job.Reloj
 
-    $cmd = $null
-    $args = $null
-
-    if ($quietString) {
-        Write-Log "Usando QuietUninstallString para: $displayName" 'INFO'
-        $raw = $quietString.Trim()
-    }
-    elseif ($uninstallString) {
-        Write-Log "Usando UninstallString para: $displayName" 'INFO'
-        $raw = $uninstallString.Trim()
-    }
-    else {
-        Write-Log "No hay cadena de desinstalacion para: $displayName" 'WARN'
+    if (-not $p.WaitForExit([int][math]::Max(1, $TimeoutSec * 1000 - $t.ElapsedMilliseconds))) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $p.Id /T /F 2>&1 | Out-Null
+        Write-Log "Cortado a los $TimeoutSec s: $nombre" 'ERR'
         return
     }
+    $code = $p.ExitCode
 
-    if ($raw -match 'MsiExec(\.exe)?\s+.*?({[A-Z0-9\-]+})') {
-        $productCode = $Matches[2]
-        $cmd = 'msiexec.exe'
-        $args = "/x $productCode /qn /norestart"
-    }
-    elseif ($raw -match '^"([^"]+)"\s*(.*)$') {
-        $cmd = $Matches[1]
-        $args = $Matches[2]
-    }
-    else {
-        $parts = $raw -split '\s+', 2
-        $cmd = $parts[0]
-        $args = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+    # Algunos desinstaladores se relanzan desde TEMP y el primero acaba antes: lo que cuenta es
+    # que desaparezca la entrada del registro.
+    $gracia = [Diagnostics.Stopwatch]::StartNew()
+    while ((Test-Path -LiteralPath $Entry.PSPath) -and $gracia.Elapsed.TotalSeconds -lt 15 -and $t.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        if (Get-Process -Name 'ISBEW64', 'iuninst' -ErrorAction SilentlyContinue) { $gracia.Restart() }
+        Start-Sleep -Milliseconds 300
     }
 
-    if ($cmd -match 'msiexec(\.exe)?$') {
-        if ($args -match '/I\s*({[A-Z0-9\-]+})') {
-            $guid = $Matches[1]
-            $args = "/x $guid /qn /norestart"
+    if ($code -in 3010, 1641) { $script:Reinicio = $true }
+    $seg = [math]::Round($t.Elapsed.TotalSeconds, 1)
+    if (Test-Path -LiteralPath $Entry.PSPath) {
+        $extra = ''
+        if ($cmd.IssLog -and (Test-Path -LiteralPath $cmd.IssLog)) {
+            $extra = ' | InstallShield ' + ((Select-String -LiteralPath $cmd.IssLog -Pattern '^ResultCode=.*').Line)
         }
-        elseif ($args -notmatch '/x' -and $args -notmatch '/X') {
-            $args = "$args /qn /norestart"
-        }
-    }
-
-    if ($PSCmdlet.ShouldProcess($displayName, 'Desinstalar aplicacion')) {
-        try {
-            Write-Log "Ejecutando: $cmd $args" 'WARN'
-            $p = Start-Process -FilePath $cmd -ArgumentList $args -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
-            Write-Log "Codigo de salida para '$displayName': $($p.ExitCode)" 'INFO'
-
-            if ($p.ExitCode -eq 0) {
-                Write-Log "Desinstalado correctamente: $displayName" 'OK'
-            }
-            else {
-                Write-Log "Desinstalacion finalizada con codigo $($p.ExitCode): $displayName" 'WARN'
-            }
-        }
-        catch {
-            Write-Log "Error desinstalando '${displayName}': $($_.Exception.Message)" 'ERR'
-        }
-    }
+        Write-Log "Sigue registrado: $nombre (codigo $code, $seg s)$extra" 'WARN'
+    } else { Write-Log "Desinstalado: $nombre (codigo $code, $seg s)" 'OK' }
 }
 
-function Remove-OfficeAddins {
-    Write-Log "Revisando add-ins de Office relacionados con iManage..." 'INFO'
+# ---------------------------------------------------------------- restos
 
-    $officeAddinRoots = @(
-        'HKCU:\Software\Microsoft\Office\Outlook\Addins',
-        'HKCU:\Software\Microsoft\Office\Word\Addins',
-        'HKCU:\Software\Microsoft\Office\Excel\Addins',
-        'HKLM:\Software\Microsoft\Office\Outlook\Addins',
-        'HKLM:\Software\Microsoft\Office\Word\Addins',
-        'HKLM:\Software\Microsoft\Office\Excel\Addins',
-        'HKLM:\Software\WOW6432Node\Microsoft\Office\Outlook\Addins',
-        'HKLM:\Software\WOW6432Node\Microsoft\Office\Word\Addins',
-        'HKLM:\Software\WOW6432Node\Microsoft\Office\Excel\Addins'
-    )
-
-    foreach ($root in $officeAddinRoots) {
-        if (Test-Path $root) {
-            Get-ChildItem -Path $root -ErrorAction SilentlyContinue | ForEach-Object {
-                $name = $_.PSChildName
-                if ($name -match 'iManage|WorkSite') {
-                    Write-Log "Add-in detectado: $name en $root" 'WARN'
-                    if ($PSCmdlet.ShouldProcess($_.PSPath, 'Eliminar add-in Office')) {
-                        try {
-                            Remove-Item -LiteralPath $_.PSPath -Recurse -Force -Confirm:$false -ErrorAction Stop
-                            Write-Log "Add-in eliminado: $name" 'OK'
-                        }
-                        catch {
-                            Write-Log "No se pudo eliminar add-in ${name}: $($_.Exception.Message)" 'ERR'
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-function Remove-ScheduledTasksByName {
-    Write-Log "Revisando tareas programadas relacionadas con iManage..." 'INFO'
+function Remove-Resto {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Eliminar')) { return }
     try {
-        $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
-            $_.TaskName -match 'iManage|WorkSite' -or $_.TaskPath -match 'iManage|WorkSite'
+        Remove-Item -LiteralPath $Path -Recurse -Force -Confirm:$false -ErrorAction Stop
+        Write-Log "Eliminado: $Path" 'OK'
+    } catch {
+        # Suele ser una DLL cargada en el Explorador o en Office: se suelta al reiniciar.
+        $script:Reinicio = $true
+        Write-Log "En uso, queda parte: $Path | $($_.Exception.Message)" 'WARN'
+    }
+}
+
+# Usuario que ejecuta y usuario con sesion abierta: si el tecnico eleva con otra cuenta,
+# HKCU y APPDATA son los del tecnico y no los de la persona afectada.
+function Get-TargetUser {
+    $sids = @($yo.User.Value)
+    foreach ($e in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
+        $sids += (Invoke-CimMethod -InputObject $e -MethodName GetOwnerSid -WhatIf:$false -ErrorAction SilentlyContinue).Sid
+    }
+    foreach ($sid in ($sids | Where-Object { $_ } | Select-Object -Unique)) {
+        $perfil = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
+        if ($perfil) { [pscustomobject]@{ Sid = $sid; Perfil = $perfil } }
+    }
+}
+
+# ================================================================ principal
+
+Write-Log "INICIO desinstalacion de iManage | equipo $env:COMPUTERNAME | usuario $env:USERNAME"
+
+$script:TmpDir = Join-Path $env:TEMP ('rm-imanage-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+[void][IO.Directory]::CreateDirectory($script:TmpDir)
+
+if (-not (Close-Office)) {
+    Remove-Item -LiteralPath $script:TmpDir -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Log 'FIN sin cambios. Guarda y cierra esas aplicaciones, o lanzalo con -CloseOffice' 'ERR'
+    exit 2
+}
+
+$entradas = @(Get-IManageEntry | Sort-Object { Get-IManageOrder $_ }, { Get-IManagePriority $_ })
+if (-not $entradas) { Write-Log 'No hay productos de iManage registrados; se revisan restos' 'WARN' }
+
+Stop-IManage
+
+# 1) Agent Services y Drive Native, de uno en uno: son MSI y Windows Installer no admite dos a la vez.
+# 2) Drive y Work Desktop a la vez: son InstallScript, no usan Windows Installer.
+# 3) Lo que siga registrado (entradas internas o un fallo del paso 2), de uno en uno.
+$porProducto = @($entradas | Group-Object { Get-IManageOrder $_ } | ForEach-Object { $_.Group[0] })
+$paralelo = @($porProducto | Where-Object { (Get-IManageOrder $_) -in 3, 4 -and $_.UninstallString -notmatch 'msiexec|Package Cache' })
+
+foreach ($e in @($porProducto | Where-Object { $_ -notin $paralelo })) {
+    $job = Start-Uninstall $e
+    if ($job) { Wait-Uninstall $job }
+}
+$jobs = @($paralelo | ForEach-Object { Start-Uninstall $_ })
+foreach ($job in $jobs) { Wait-Uninstall $job }
+if (-not $WhatIfPreference) {
+    foreach ($e in $entradas) {
+        if (Test-Path -LiteralPath $e.PSPath) {
+            $job = Start-Uninstall $e
+            if ($job) { Wait-Uninstall $job }
         }
+    }
+}
 
-        foreach ($task in $tasks) {
-            $fullTask = "$($task.TaskPath)$($task.TaskName)"
-            Write-Log "Tarea detectada: $fullTask" 'WARN'
-            if ($PSCmdlet.ShouldProcess($fullTask, 'Eliminar tarea programada')) {
-                try {
-                    Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false -ErrorAction Stop
-                    Write-Log "Tarea eliminada: $fullTask" 'OK'
-                }
-                catch {
-                    Write-Log "No se pudo eliminar tarea ${fullTask}: $($_.Exception.Message)" 'ERR'
-                }
-            }
+$quedan = @(Get-IManageEntry)
+if ($quedan -and -not $WhatIfPreference) {
+    Write-Log 'Quedan productos registrados: no se tocan sus carpetas ni claves' 'ERR'
+} else {
+    Stop-IManage -Quiet
+    $usuarios = @(Get-TargetUser)
+
+    foreach ($r in "$env:ProgramFiles\iManage", "${env:ProgramFiles(x86)}\iManage", "$env:ProgramData\iManage", "$env:ProgramData\WorkSite",
+                   'HKLM:\SOFTWARE\iManage', 'HKLM:\SOFTWARE\WorkSite', 'HKLM:\SOFTWARE\WOW6432Node\iManage', 'HKLM:\SOFTWARE\WOW6432Node\WorkSite') {
+        Remove-Resto $r
+    }
+    foreach ($u in $usuarios) {
+        foreach ($base in "$($u.Perfil)\AppData\Local", "$($u.Perfil)\AppData\Roaming") {
+            foreach ($n in 'iManage', 'WorkSite', 'iManage Work', 'iManage Drive') { Remove-Resto "$base\$n" }
+        }
+        foreach ($n in 'iManage', 'WorkSite', 'Classes\iManage') { Remove-Resto "Registry::HKEY_USERS\$($u.Sid)\Software\$n" }
+    }
+
+    # Complementos de Office: todas las aplicaciones, no solo Outlook, Word y Excel.
+    $raices = @('HKLM:\SOFTWARE\Microsoft\Office', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office') +
+              @($usuarios | ForEach-Object { "Registry::HKEY_USERS\$($_.Sid)\Software\Microsoft\Office" })
+    foreach ($a in @(Get-Item -Path ($raices | ForEach-Object { "$_\*\Addins\*" }) -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSChildName -match $Patron })) { Remove-Resto ($a.PSPath -replace '^.*?Registry::', 'Registry::') }
+
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.PathName -match '\\iManage\\' })) {
+        if ($PSCmdlet.ShouldProcess($s.Name, 'Eliminar servicio')) {
+            & "$env:SystemRoot\System32\sc.exe" delete $s.Name | Out-Null
+            Write-Log "Servicio eliminado: $($s.Name)" 'OK'
         }
     }
-    catch {
-        Write-Log "No se pudieron revisar las tareas programadas: $($_.Exception.Message)" 'ERR'
-    }
-}
-
-Write-Log "========================================" 'INFO'
-Write-Log "INICIO DESINSTALACION COMPLETA IMANAGE" 'INFO'
-Write-Log "Equipo: $env:COMPUTERNAME" 'INFO'
-Write-Log "Usuario: $env:USERNAME" 'INFO'
-Write-Log "Log: $LogPath" 'INFO'
-Write-Log "========================================" 'INFO'
-
-$processPatterns = @(
-    'imanage*',
-    'imdrive*',
-    'imwork*',
-    'worksite*',
-    'iw*'
-)
-Stop-ProcessesByPattern -Patterns $processPatterns
-
-$servicePatterns = @(
-    '*iManage*',
-    '*WorkSite*',
-    '*imDrive*'
-)
-Stop-ServicesByPattern -Patterns $servicePatterns
-
-Write-Log "Buscando productos instalados relacionados con iManage..." 'INFO'
-$apps = Get-UninstallEntries
-
-if ($apps) {
-    foreach ($app in $apps | Sort-Object DisplayName -Unique) {
-        Invoke-UninstallEntry -App $app
-    }
-}
-else {
-    Write-Log "No se encontraron entradas de desinstalacion de iManage/WorkSite." 'WARN'
-}
-
-Stop-ProcessesByPattern -Patterns $processPatterns
-
-Write-Log "Eliminando carpetas residuales..." 'INFO'
-
-$pathsToRemove = @(
-    "$env:LOCALAPPDATA\iManage",
-    "$env:APPDATA\iManage",
-    "$env:LOCALAPPDATA\WorkSite",
-    "$env:APPDATA\WorkSite",
-    "$env:LOCALAPPDATA\IMANAGE",
-    "$env:APPDATA\IMANAGE",
-    "$env:LOCALAPPDATA\iManage Work",
-    "$env:APPDATA\iManage Work",
-    "$env:LOCALAPPDATA\iManage Drive",
-    "$env:APPDATA\iManage Drive",
-    "$env:USERPROFILE\AppData\Local\iManage",
-    "$env:USERPROFILE\AppData\Roaming\iManage",
-    "$env:USERPROFILE\AppData\Local\WorkSite",
-    "$env:USERPROFILE\AppData\Roaming\WorkSite",
-    "C:\Program Files\iManage",
-    "C:\Program Files (x86)\iManage",
-    "C:\ProgramData\iManage",
-    "C:\ProgramData\WorkSite"
-)
-
-$pathsToRemove | Select-Object -Unique | ForEach-Object {
-    Remove-PathSafe -Path $_
-}
-
-Write-Log "Eliminando claves de registro..." 'INFO'
-
-$regKeys = @(
-    'HKCU:\Software\iManage',
-    'HKCU:\Software\WorkSite',
-    'HKCU:\Software\Classes\iManage',
-    'HKLM:\Software\iManage',
-    'HKLM:\Software\WorkSite',
-    'HKLM:\Software\WOW6432Node\iManage',
-    'HKLM:\Software\WOW6432Node\WorkSite'
-)
-
-$regKeys | Select-Object -Unique | ForEach-Object {
-    Remove-RegistryKeySafe -Path $_
-}
-
-Remove-OfficeAddins
-Remove-ScheduledTasksByName
-
-Write-Log "Limpiando temporales del usuario..." 'INFO'
-try {
-    if ($PSCmdlet.ShouldProcess($env:TEMP, 'Eliminar temporales del usuario')) {
-        Get-ChildItem -Path $env:TEMP -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -Confirm:$false -ErrorAction Stop
-            }
-            catch { }
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { "$($_.TaskPath)$($_.TaskName)" -match $Patron })) {
+        if ($PSCmdlet.ShouldProcess($t.TaskName, 'Eliminar tarea programada')) {
+            try { $t | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop; Write-Log "Tarea eliminada: $($t.TaskName)" 'OK' }
+            catch { Write-Log "No se pudo eliminar la tarea $($t.TaskName): $($_.Exception.Message)" 'WARN' }
         }
-        Write-Log "Temporales limpiados: $env:TEMP" 'OK'
     }
 }
-catch {
-    Write-Log "Error limpiando temporales: $($_.Exception.Message)" 'ERR'
+
+Remove-Item -LiteralPath $script:TmpDir -Recurse -Force -Confirm:$false -WhatIf:$false -ErrorAction SilentlyContinue
+
+$dur = [math]::Round($Reloj.Elapsed.TotalSeconds)
+if ($WhatIfPreference) { Write-Log "FIN simulacion ($dur s): no se ha cambiado nada" 'OK'; $salida = 0 }
+elseif ($quedan) {
+    foreach ($q in $quedan) { Write-Log "SIN DESINSTALAR: $($q.DisplayName) $($q.DisplayVersion)" 'ERR' }
+    Write-Log "FIN con errores ($dur s). Reinicia y vuelve a lanzarlo" 'ERR'; $salida = 1
 }
-
-Write-Log "========================================" 'INFO'
-Write-Log "FIN DESINSTALACION COMPLETA IMANAGE" 'OK'
-Write-Log "Recomendado: reiniciar el equipo antes de reinstalar" 'WARN'
-Write-Log "LOG FINAL: $LogPath" 'INFO'
-Write-Log "========================================" 'INFO'
-
-Write-Host ""
-Write-Host "Listo. Revisa el log en:" -ForegroundColor Green
-Write-Host $LogPath -ForegroundColor Yellow
+elseif ($Reinicio) { Write-Log "FIN correcto ($dur s). Reinicia el equipo antes de reinstalar" 'WARN'; $salida = 3010 }
+else { Write-Log "FIN correcto ($dur s)" 'OK'; $salida = 0 }
+Write-Log "Log: $LogPath"
+exit $salida
