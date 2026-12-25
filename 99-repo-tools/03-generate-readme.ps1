@@ -123,6 +123,7 @@ $titulos = @{
     '01-validate-scripts.ps1'                     = @('Validar los scripts del repo', 'Validate repo scripts')
     '02-test-outlook-reset.ps1'                   = @('Probar el reset de Outlook en sandbox', 'Test the Outlook reset in a sandbox')
     '03-generate-readme.ps1'                      = @('Regenerar los README', 'Rebuild the READMEs')
+    '04-embed-ui.ps1'                             = @('Copiar la interfaz de consola a los scripts', 'Embed the console interface into the scripts')
 }
 
 $urlRaw ='https://raw.githubusercontent.com/andersen-labs/SCRIPTS-SUPPORT_CX/main'
