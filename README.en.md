@@ -555,6 +555,17 @@ Rebuilds the index in README.md and README.en.md from each script's .SYNOPSIS.<b
 
 </details>
 
+<details><summary><img src=".github/icons/badge-user.svg" height="20" align="top" alt="user"> <b>Embed the console interface into the scripts</b></summary>
+
+Copies the console interface (console-ui.psm1) into the scripts that use it.<br>[`04-embed-ui`](99-repo-tools/04-embed-ui.ps1)
+
+```powershell
+.\99-repo-tools\04-embed-ui.ps1
+```
+<sub>Parameters: `-Comprobar`</sub>
+
+</details>
+
 <!-- INDICE-FIN -->
 
 ---
