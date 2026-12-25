@@ -483,7 +483,7 @@ function Set-UiTop([int]$Top) {
     [Threading.Monitor]::Enter($s.SyncRoot)
     try { $u.Top = $Top; & $Script:UiCls; $u.Prev = @(); $s.Show = ($Top -gt 0) } finally { [Threading.Monitor]::Exit($s.SyncRoot) }
 }
-function Clear-Ui { if ($Script:Ui.Top) { Microsoft.PowerShell.Utility\Write-Host "$($Script:UiEsc)[$($Script:Ui.Top + 1);1H$($Script:UiEsc)[J" -NoNewline } else { & $Script:UiCls } }
+function Clear-Ui { try { if ($Script:Ui.Top) { Microsoft.PowerShell.Utility\Write-Host "$($Script:UiEsc)[$($Script:Ui.Top + 1);1H$($Script:UiEsc)[J" -NoNewline } else { & $Script:UiCls } } catch {} }
 #endregion
 
 function Start-Ui {
@@ -540,7 +540,14 @@ function Write-SegPlain($Seg) {
     for ($i = 1; $i -lt $Seg.Count; $i += 2) { if ("$($Seg[$i])") { Microsoft.PowerShell.Utility\Write-Host $Seg[$i] -ForegroundColor $Script:Ui16[$Seg[$i - 1]] -NoNewline } }
     Microsoft.PowerShell.Utility\Write-Host ''
 }
-function Update-Ui {
+function Disable-Ui {
+    # Ha fallado el dibujo: se apaga y el script sigue con texto. Lo que habia en el paso se repite para no perder nada
+    $u = $Script:Ui; $u.Live = $false; $u.Hold = $false
+    try { Stop-Logo } catch {}
+    try { Microsoft.PowerShell.Utility\Write-Host "$(if ($u.Vt) { "$($Script:UiEsc)[?25h$($Script:UiEsc)[?7h$($Script:UiEsc)[0m" })"; foreach ($b in @($u.Body) + @($u.Dyn)) { Microsoft.PowerShell.Utility\Write-Host ('  ' + (-join @(for ($i = 1; $i -lt $b.Count; $i += 2) { $b[$i] }))) } } catch {}
+}
+function Update-Ui { try { Show-UiFrame } catch { Disable-Ui } }
+function Show-UiFrame {
     if (-not $Script:Ui.Live -or $Script:Ui.Hold) { return }
     if ($Script:Ui.Trim) { $room = Get-UiRoom; while ($Script:Ui.Body.Count -gt 1 -and $Script:Ui.Body.Count -gt $room) { $Script:Ui.Body.RemoveAt(0) } }   # Hold: se juntan lineas y se pintan de una vez
     $u = $Script:Ui; $w = Get-UiWidth
@@ -736,6 +743,7 @@ $Script:UiWriteHost = {
     param([Parameter(Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)][object]$Object, [switch]$NoNewline, [object]$Separator = ' ', [string]$ForegroundColor, [string]$BackgroundColor)
     process {
         $u = $Script:Ui; $t = @($Object | ForEach-Object { "$_" }) -join $Separator
+        try {
         if ($u.Live -and $t.StartsWith("`r")) {
             # Lineas que el script reescribe: progreso con barra, o texto al pie
             $t = ($t.Trim() -replace '^\[[|/\\-]\]\s*', '').Trim()
@@ -759,6 +767,7 @@ $Script:UiWriteHost = {
         if ($u.Last -ceq $m.Text.Trim()) { return }; $u.Last = $m.Text.Trim()      # el script lo dice dos veces (log y pantalla)
         if ($m.Text -match '^\s*Presiona Enter para cerrar') { return }     # ya lo dice la pregunta
         Add-UiMsg $m.Level $m.Text
+        } catch { if ($u.Live) { Disable-Ui }; Microsoft.PowerShell.Utility\Write-Host "  $t" }
     }
 }
 $Script:UiReadHost = {
