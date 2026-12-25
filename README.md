@@ -555,6 +555,17 @@ Regenera el índice de README.md y README.en.md leyendo el .SYNOPSIS de cada scr
 
 </details>
 
+<details><summary><img src=".github/icons/badge-usuario.svg" height="20" align="top" alt="usuario"> <b>Copiar la interfaz de consola a los scripts</b></summary>
+
+Copia la interfaz de consola (console-ui.psm1) dentro de los scripts que la usan.<br>[`04-embed-ui`](99-repo-tools/04-embed-ui.ps1)
+
+```powershell
+.\99-repo-tools\04-embed-ui.ps1
+```
+<sub>Parámetros: `-Comprobar`</sub>
+
+</details>
+
 <!-- INDICE-FIN -->
 
 
